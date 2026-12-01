@@ -13,18 +13,15 @@ import {
   strokesPerMinute,
 } from '../../shared/typing'
 import { PHRASES } from '../../shared/typingPhrases'
-import {
-  NICKNAME_KEY,
-  defaultTypingApi,
-  describeError,
-  isNicknameMatch,
-  isRetryable,
-  parseNickname,
-} from '../../shared/typingApi'
-import type { PhraseInfo, RankingRow, TypingApi, TypingResult } from '../../shared/typingApi'
+import { defaultTypingApi, describeError, isNicknameMatch, isRetryable } from '../../shared/typingApi'
+import type { PhraseInfo, RankingRow, TypingApi, TypingResult, TypingStop } from '../../shared/typingApi'
+import { describeProfileError, loadProfile } from '../../shared/typingProfile'
+import type { TypingProfile } from '../../shared/typingProfile'
+import { client } from '../../shared/client'
 
 // 가사 빨리 치기 — 화면의 문장을 그대로 따라 친다. 첫 글자를 치는 순간 시간이 시작되고, 문장이 정확히 같아지면 끝난다.
-// 랭킹 서버가 연결되면 문장은 서버가 내고 서버가 시간을 재서 기록한다(닉네임만 사용, 로그인 없음).
+// 랭킹 서버가 연결되면 문장은 서버가 내고 서버가 시간을 재서 기록한다. 랭킹 이름은 따로 입력받지 않고 로그인한 b.stage
+// 회원의 프로필 닉네임을 쓴다(팬이 "랭킹에 올리기"를 누를 때 프로필을 읽는다 — 페이지가 열릴 때는 읽지 않는다).
 // 순위는 문장마다 따로 매긴다 — 같은 문장끼리만 비교하고, 문장을 골라 그 문장의 랭킹을 볼 수 있다.
 // 서버에 연결하지 못하면 이 기기의 연습 문장으로 이어 가고, 최고 기록은 이 기기에만 남는다.
 
@@ -102,7 +99,8 @@ export default function MinigameTypingTemplate() {
   const [startAt, setStartAt] = useState<number | null>(null)
   const [finished, setFinished] = useState<Finished | null>(null)
   const [best, setBest] = useState(() => parseBest(readStored(BEST_STORAGE_KEY)))
-  const [nickname, setNickname] = useState(() => readStored(NICKNAME_KEY) ?? '')
+  const [profile, setProfile] = useState<TypingProfile | null>(null) // 이번 방문에서 읽은 프로필(없으면 아직 안 읽었거나 로그인 안 함)
+  const [stop, setStop] = useState<TypingStop | null>(null) // 서버가 시계를 멈추고 정한 시간·타수(아직 랭킹에는 안 올라감)
   const [submit, setSubmit] = useState<Submit>({ status: 'idle' })
   const [rankingData, setRankingData] = useState<{ id: string; rows: RankingRow[] } | null>(null)
   const [rankingFailed, setRankingFailed] = useState<string | null>(null)
@@ -114,7 +112,6 @@ export default function MinigameTypingTemplate() {
 
   const target = round?.phrase ?? ''
   const online = round?.roundId != null
-  const validNickname = parseNickname(nickname)
   const targetStrokes = useMemo(() => keystrokeCount(target), [target])
   const rankingId = viewId ?? round?.phraseId ?? null
 
@@ -167,17 +164,48 @@ export default function MinigameTypingTemplate() {
     if (round) inputRef.current?.focus()
   }, [round])
 
-  const submitScore = async (r: Round, text: string, nick: string) => {
+  // 시계가 멈춘 판에 프로필 닉네임·id를 붙여 랭킹에 올린다. 시간·타수는 서버가 시계를 멈춘 순간의 값이라 올리는 때와 무관하다.
+  const claimWith = async (r: Round, who: TypingProfile) => {
     if (r.roundId === null) return
     setSubmit({ status: 'sending' })
     try {
-      await beginRef.current // 첫 글자 신호가 서버에 닿은 뒤에 끝 신호를 보낸다
-      const result = await api.finish(r.roundId, text, nick)
+      const result = await api.claim(r.roundId, { nickname: who.nickname, memberId: who.memberId })
       setSubmit({ status: 'done', result })
       setRankingTick((t) => t + 1)
     } catch (error) {
       setSubmit({ status: 'error', message: describeError(error), retry: isRetryable(error) })
     }
+  }
+
+  // 다 친 순간 서버에 알려 시계를 멈춘다(이름은 아직 필요 없다). 프로필을 이미 읽었으면 바로 올린다.
+  const stopClock = async (r: Round, text: string, who: TypingProfile | null) => {
+    if (r.roundId === null) return
+    setSubmit({ status: 'sending' })
+    try {
+      await beginRef.current // 첫 글자 신호가 서버에 닿은 뒤에 끝 신호를 보낸다
+      setStop(await api.finish(r.roundId, text))
+    } catch (error) {
+      setSubmit({ status: 'error', message: describeError(error), retry: false })
+      return
+    }
+    if (who) await claimWith(r, who)
+    else setSubmit({ status: 'idle' })
+  }
+
+  // "랭킹에 올리기": 프로필을 아직 안 읽었으면 지금 읽고(로그인 안 했으면 안내), 읽은 프로필로 기록을 올린다.
+  const joinRanking = async (r: Round) => {
+    let who = profile
+    if (!who) {
+      setSubmit({ status: 'sending' })
+      try {
+        who = await loadProfile(() => client.get<unknown>('/account/v1/users'))
+      } catch (error) {
+        setSubmit({ status: 'error', message: describeProfileError(error), retry: true })
+        return
+      }
+      setProfile(who)
+    }
+    await claimWith(r, who)
   }
 
   // 새 판 시작: 입력 상태를 비우고, 고른 문장(또는 무작위)으로 서버에서 새 판을 받는다.
@@ -188,6 +216,7 @@ export default function MinigameTypingTemplate() {
     setTyped('')
     setComposing(false)
     setFinished(null)
+    setStop(null)
     setSubmit({ status: 'idle' })
     setViewId(null)
     setRound(null)
@@ -249,7 +278,9 @@ export default function MinigameTypingTemplate() {
       }
       setRunning(false)
       setFinished({ ms, cpm, record, plausible, text: value })
-      if (plausible && round.roundId && validNickname) void submitScore(round, value, validNickname)
+      // 다 친 순간 서버 시계를 멈춘다. 이미 프로필을 읽었으면(이번 방문에서 한 번 올렸으면) 바로 올리고,
+      // 아니면 팬이 "랭킹에 올리기"를 누를 때 프로필을 읽는다.
+      if (plausible && round.roundId) void stopClock(round, value, profile)
     }
   }
 
@@ -264,21 +295,17 @@ export default function MinigameTypingTemplate() {
     }
   }
 
-  const onNicknameChange = (value: string) => {
-    setNickname(value)
-    const ok = parseNickname(value)
-    if (ok) writeStored(NICKNAME_KEY, ok)
-  }
-
+  // 서버가 시계를 멈췄으면(stop) 그 값이, 랭킹에 올렸으면(shown) 그 결과가 최종 값이다. 서버가 없으면 이 기기에서 잰 값.
   const shown = submit.status === 'done' ? submit.result : null
-  const showCpm = shown ? shown.cpm : finished ? (finished.plausible ? finished.cpm : 0) : isPlausibleCpm(liveCpm) ? liveCpm : 0
-  const showMs = shown ? shown.ms : elapsed
+  const fixed = shown ?? stop
+  const showCpm = fixed ? fixed.cpm : finished ? (finished.plausible ? finished.cpm : 0) : isPlausibleCpm(liveCpm) ? liveCpm : 0
+  const showMs = fixed ? fixed.ms : elapsed
   const canSubmitNow =
     finished &&
     finished.plausible &&
     round &&
     online &&
-    validNickname &&
+    stop !== null &&
     (submit.status === 'idle' || (submit.status === 'error' && submit.retry))
 
   const list = phrases ?? []
@@ -308,35 +335,16 @@ export default function MinigameTypingTemplate() {
           </p>
         </header>
 
-        {/* 닉네임: 랭킹에 올릴 때만 필요하다 */}
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <span style={{ ...textStyle('12/caption/semibold'), color: color.text.secondary }}>닉네임 (랭킹에 표시돼요)</span>
-          <input
-            value={nickname}
-            onChange={(e) => onNicknameChange(e.target.value)}
-            placeholder="2~10자, 한글·영문·숫자"
-            maxLength={12}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={nickname !== '' && !validNickname}
-            style={{
-              ...textStyle('15/body/reg'),
-              boxSizing: 'border-box',
-              width: '100%',
-              padding: '10px 14px',
-              borderRadius: 12,
-              border: `1.5px solid ${nickname !== '' && !validNickname ? color.border.red : color.border['default-a']}`,
-              background: color.surface.card,
-              color: color.text.primary,
-              outline: 'none',
-            }}
-          />
-          {nickname !== '' && !validNickname && (
-            <span style={{ ...textStyle('12/caption/semibold'), color: color.text.red }}>
-              2~10자의 한글·영문·숫자·공백만 쓸 수 있어요.
-            </span>
+        {/* 랭킹 이름: 따로 입력하지 않고 b.stage 프로필 닉네임을 쓴다(랭킹에 올릴 때 읽는다) */}
+        <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: 0, textAlign: 'center', wordBreak: 'keep-all' }}>
+          {profile ? (
+            <>
+              랭킹 이름: <strong style={{ color: color.text.primary }}>{profile.nickname}</strong> (b.stage 프로필)
+            </>
+          ) : (
+            '랭킹에는 로그인한 b.stage 프로필 닉네임으로 올라가요.'
           )}
-        </label>
+        </p>
 
         {/* 도전할 문장 고르기 */}
         {list.length > 0 && (
@@ -512,9 +520,11 @@ export default function MinigameTypingTemplate() {
                 {submit.message}
               </p>
             )}
-            {online && !validNickname && submit.status === 'idle' && (
+            {online && finished.plausible && stop !== null && submit.status === 'idle' && (
               <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
-                위에 닉네임을 정하면 이 기록을 랭킹에 올릴 수 있어요.
+                {profile
+                  ? '이 기록을 랭킹에 올릴 수 있어요.'
+                  : '로그인한 b.stage 프로필 닉네임으로 이 기록을 랭킹에 올릴 수 있어요.'}
               </p>
             )}
             {!online && (
@@ -524,12 +534,8 @@ export default function MinigameTypingTemplate() {
             )}
             <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
               {canSubmitNow && (
-                <button
-                  type="button"
-                  onClick={() => round && validNickname && void submitScore(round, finished.text, validNickname)}
-                  style={primaryButton}
-                >
-                  랭킹에 올리기
+                <button type="button" onClick={() => round && void joinRanking(round)} style={primaryButton}>
+                  {profile ? '랭킹에 올리기' : '내 프로필 닉네임으로 랭킹에 올리기'}
                 </button>
               )}
               <button type="button" onClick={() => startRound(choice)} style={canSubmitNow ? secondaryButton : primaryButton}>
@@ -621,7 +627,7 @@ export default function MinigameTypingTemplate() {
           {rankingRows !== null && rankingRows.length > 0 && (
             <ol style={{ listStyle: 'none', margin: '6px 0 0', padding: 0 }}>
               {rankingRows.map((row) => {
-                const mine = validNickname !== null && isNicknameMatch(row.nickname, validNickname)
+                const mine = profile !== null && isNicknameMatch(row.nickname, profile.nickname)
                 return (
                   <li
                     key={`${row.rank}-${row.nickname}`}

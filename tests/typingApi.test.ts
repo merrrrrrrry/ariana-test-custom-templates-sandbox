@@ -5,24 +5,18 @@ import {
   describeError,
   isNicknameMatch,
   isRetryable,
-  parseNickname,
   parsePhrases,
   parseRanking,
   parseResult,
   parseRound,
+  parseStop,
 } from '../src/shared/typingApi.ts'
 
 const ID = '123e4567-e89b-12d3-a456-426614174000'
 const P0 = 'a1b2c3d4'
 const P1 = '0f0e0d0c'
 
-// 닉네임: 서버 규칙과 같아야 한다
-assert.equal(parseNickname('  메리  '), '메리')
-assert.equal(parseNickname('Ab Cd'), 'Ab Cd')
-assert.equal(parseNickname('가나다라마바사아자차'), '가나다라마바사아자차')
-for (const bad of ['', 'a', '가나다라마바사아자차카', 'a<b>', '😀😀', 'a  b', '  ', null, undefined, 12]) {
-  assert.equal(parseNickname(bad), null, String(bad))
-}
+// 내 줄 강조용 이름 비교(대소문자·공백 무시)
 assert.equal(isNicknameMatch('Tester One', 'testerone'), true)
 assert.equal(isNicknameMatch('메리', '메리2'), false)
 assert.equal(isNicknameMatch('', ''), false)
@@ -44,6 +38,12 @@ assert.deepEqual(parsePhrases({ phrases: [{ phraseId: P0, phrase: '가' }, { phr
 ])
 assert.equal(parsePhrases({ phrases: [{ phraseId: P0 }] }), null)
 assert.equal(parsePhrases({}), null)
+const stopped = { phraseId: P0, cpm: 300, ms: 8000 }
+assert.deepEqual(parseStop({ ...stopped, claimable: true }), stopped) // 서버가 덧붙이는 claimable 등은 쓰지 않는다
+assert.equal(parseStop({ ...stopped, ms: -1 }), null)
+assert.equal(parseStop({ ...stopped, phraseId: 'nope' }), null)
+assert.equal(parseStop({ cpm: 300, ms: 8000 }), null)
+assert.equal(parseStop(null), null)
 const result = { phraseId: P0, cpm: 300, ms: 8000, isBest: true, bestCpm: 300, rank: 1 }
 assert.deepEqual(parseResult(result), result)
 assert.equal(parseResult({ ...result, isBest: 'yes' }), null)
@@ -61,10 +61,16 @@ assert.equal(parseRanking({}), null)
 
 // 오류 문구: 서버 코드 문자열을 그대로 내보내지 않고, 다시 시도해도 되는 오류만 재시도로 본다
 assert.ok(!describeError(new TypingHttpError(400, 'invalid_nickname')).includes('invalid_nickname'))
+assert.ok(!describeError(new TypingHttpError(400, 'member_required')).includes('member_required'))
+assert.notEqual(
+  describeError(new TypingHttpError(400, 'member_required')),
+  describeError(new TypingHttpError(400, 'invalid_nickname')),
+)
 assert.notEqual(describeError(new TypingHttpError(422, 'too_fast')), describeError(new TypingHttpError(410, 'round_expired')))
 assert.ok(!describeError(new TypingHttpError(404, 'phrase_not_found')).includes('phrase_not_found'))
 assert.ok(describeError(new Error('network')).length > 0)
 assert.equal(isRetryable(new TypingHttpError(400, 'invalid_nickname')), true)
+assert.equal(isRetryable(new TypingHttpError(400, 'member_required')), true)
 assert.equal(isRetryable(new TypingHttpError(429, 'too_many_requests')), true)
 assert.equal(isRetryable(new TypingHttpError(503, 'busy')), true)
 assert.equal(isRetryable(new Error('network')), true)
@@ -87,7 +93,8 @@ const api = createTypingApi({
     if (url.endsWith('/api/typing/phrases')) return json(200, { phrases: [{ phraseId: P0, phrase: '안녕하세요' }] })
     if (url.endsWith('/api/typing/rounds')) return json(200, { roundId: ID, phraseId: P0, phrase: '안녕하세요' })
     if (url.endsWith('/begin')) return json(200, { ok: true })
-    if (url.endsWith('/finish')) return json(200, result)
+    if (url.endsWith('/finish')) return json(200, { ...stopped, claimable: true })
+    if (url.endsWith('/claim')) return json(200, result)
     return json(200, { phraseId: P0, ranking: [] })
   }),
 })
@@ -95,7 +102,8 @@ assert.deepEqual(await api.phrases(), [{ phraseId: P0, phrase: '안녕하세요'
 assert.deepEqual(await api.createRound(), { roundId: ID, phraseId: P0, phrase: '안녕하세요' })
 await api.createRound(P1)
 await api.begin(ID)
-assert.deepEqual(await api.finish(ID, '안녕하세요', '메리'), result)
+assert.deepEqual(await api.finish(ID, '안녕하세요'), stopped)
+assert.deepEqual(await api.claim(ID, { nickname: '메리', memberId: 'member-1' }), result)
 assert.deepEqual(await api.ranking(P0, 999), [])
 assert.equal(calls[0].url, 'https://example.test/api/typing/phrases')
 assert.equal(calls[1].url, 'https://example.test/api/typing/rounds')
@@ -103,15 +111,18 @@ assert.equal(calls[1].init.body, undefined) // 문장을 고르지 않으면 본
 assert.deepEqual(JSON.parse(String(calls[2].init.body)), { phraseId: P1 })
 assert.equal(calls[3].url, `https://example.test/api/typing/rounds/${ID}/begin`)
 assert.equal(calls[4].url, `https://example.test/api/typing/rounds/${ID}/finish`)
-assert.deepEqual(JSON.parse(String(calls[4].init.body)), { text: '안녕하세요', nickname: '메리' })
-assert.equal(calls[5].url, `https://example.test/api/typing/ranking?phraseId=${P0}&limit=50`)
+assert.deepEqual(JSON.parse(String(calls[4].init.body)), { text: '안녕하세요' }) // 시계를 멈출 때는 이름이 필요 없다
+assert.equal(calls[5].url, `https://example.test/api/typing/rounds/${ID}/claim`)
+assert.deepEqual(JSON.parse(String(calls[5].init.body)), { nickname: '메리', memberId: 'member-1' })
+assert.equal(calls[6].url, `https://example.test/api/typing/ranking?phraseId=${P0}&limit=50`)
 for (const c of calls) {
   const headers = c.init.headers as Record<string, string>
   assert.equal(headers['X-Bmf-Space-Id'], 'ariana-test')
   assert.equal(headers['Content-Type'], 'application/json')
 }
-// 화면이 시간·타수를 보내지 않는다: finish 본문에는 text와 nickname뿐
-assert.deepEqual(Object.keys(JSON.parse(String(calls[4].init.body))).sort(), ['nickname', 'text'])
+// 화면이 시간·타수를 보내지 않는다: finish 본문에는 text뿐, claim 본문에는 nickname·memberId뿐
+assert.deepEqual(Object.keys(JSON.parse(String(calls[4].init.body))), ['text'])
+assert.deepEqual(Object.keys(JSON.parse(String(calls[5].init.body))).sort(), ['memberId', 'nickname'])
 
 // 모양이 이상한 문장 id는 서버로 보내지 않는다
 await assert.rejects(() => api.createRound("x'; DROP TABLE t;--"))
@@ -131,7 +142,7 @@ const failing = createTypingApi({
   fetchFn: fakeFetch(() => json(422, { error: 'too_fast' })),
 })
 await assert.rejects(
-  () => failing.finish(ID, 'x', '메리'),
+  () => failing.finish(ID, 'x'),
   (e: unknown) => e instanceof TypingHttpError && e.status === 422 && e.code === 'too_fast',
 )
 const brokenBody = createTypingApi({
