@@ -153,6 +153,24 @@ export function describeError(error: unknown): string {
   }
 }
 
+/**
+ * 랭킹에 올린 결과를 팬에게 보여 줄 말. 서버는 사람·문장마다 최고 기록 하나만 남기므로,
+ * 이번 기록이 더 높을 때만 순위가 바뀌고 아니면 기존 최고 기록이 그대로 유지된다.
+ */
+export function describeOutcome(result: TypingResult): { headline: string; detail: string } {
+  const seconds = (result.ms / 1000).toFixed(1)
+  if (result.isBest) {
+    return {
+      headline: '🎉 이 문장 내 최고 기록이에요!',
+      detail: `${seconds}초 동안 분당 ${result.cpm}타 · 이 문장 ${result.rank}위`,
+    }
+  }
+  return {
+    headline: '완료! 👏',
+    detail: `이번 ${result.cpm}타 · 내 최고 ${result.bestCpm}타가 그대로 유지돼요 · 이 문장 ${result.rank}위`,
+  }
+}
+
 /** 같은 판을 다시 올려 볼 수 있는 오류인지(서버가 라운드를 소모하지 않은 경우: 잦은 요청·서버 문제·연결 실패·프로필 정보 누락·닉네임 거부) */
 export function isRetryable(error: unknown): boolean {
   if (!(error instanceof TypingHttpError)) return true // 연결 실패 등

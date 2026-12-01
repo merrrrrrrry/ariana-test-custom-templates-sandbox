@@ -3,6 +3,7 @@ import {
   TypingHttpError,
   createTypingApi,
   describeError,
+  describeOutcome,
   isNicknameMatch,
   isRetryable,
   parsePhrases,
@@ -58,6 +59,15 @@ assert.deepEqual(parseRanking({ phraseId: P0, ranking: [] }), { phraseId: P0, ro
 assert.equal(parseRanking({ ranking: [] }), null)
 assert.equal(parseRanking({ phraseId: P0, ranking: [{ rank: 1, nickname: 5, cpm: 300 }] }), null)
 assert.equal(parseRanking({}), null)
+
+// 올린 결과 문구: 더 높은 기록이면 갱신, 아니면 기존 최고 기록이 유지된다고 알려 준다
+const better = describeOutcome({ phraseId: P0, cpm: 320, ms: 7500, isBest: true, bestCpm: 320, rank: 2 })
+assert.ok(better.headline.includes('최고'))
+assert.equal(better.detail, '7.5초 동안 분당 320타 · 이 문장 2위')
+const worse = describeOutcome({ phraseId: P0, cpm: 280, ms: 8600, isBest: false, bestCpm: 320, rank: 2 })
+assert.ok(!worse.headline.includes('최고'))
+assert.ok(worse.detail.includes('280타') && worse.detail.includes('최고 320타') && worse.detail.includes('유지'))
+assert.ok(worse.detail.includes('2위'))
 
 // 오류 문구: 서버 코드 문자열을 그대로 내보내지 않고, 다시 시도해도 되는 오류만 재시도로 본다
 assert.ok(!describeError(new TypingHttpError(400, 'invalid_nickname')).includes('invalid_nickname'))

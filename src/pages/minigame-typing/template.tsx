@@ -13,19 +13,23 @@ import {
   strokesPerMinute,
 } from '../../shared/typing'
 import { PHRASES } from '../../shared/typingPhrases'
-import { defaultTypingApi, describeError, isNicknameMatch, isRetryable } from '../../shared/typingApi'
+import { defaultTypingApi, describeError, describeOutcome, isNicknameMatch, isRetryable } from '../../shared/typingApi'
 import type { PhraseInfo, RankingRow, TypingApi, TypingResult, TypingStop } from '../../shared/typingApi'
-import { describeProfileError, loadProfile } from '../../shared/typingProfile'
+import { ProfileError, describeProfileError, loadProfile } from '../../shared/typingProfile'
 import type { TypingProfile } from '../../shared/typingProfile'
 import { client } from '../../shared/client'
 
 // 가사 빨리 치기 — 화면의 문장을 그대로 따라 친다. 첫 글자를 치는 순간 시간이 시작되고, 문장이 정확히 같아지면 끝난다.
 // 랭킹 서버가 연결되면 문장은 서버가 내고 서버가 시간을 재서 기록한다. 랭킹 이름은 따로 입력받지 않고 로그인한 b.stage
-// 회원의 프로필 닉네임을 쓴다(팬이 "랭킹에 올리기"를 누를 때 프로필을 읽는다 — 페이지가 열릴 때는 읽지 않는다).
+// 회원의 프로필 닉네임을 쓴다. 프로필은 페이지가 열릴 때가 아니라 기록을 올릴 때만 읽는다(로그인 안 한 방문자에게 이 API를 부르면
+// 사이트가 로그인 팝업을 띄운다). 처음 한 번은 팬이 "랭킹에 올리기"를 누르고, 그때 프로필을 읽는 데 성공하면 "로그인돼 있음"
+// 힌트를 이 기기에 남겨 그다음부터는 다 칠 때마다 자동으로 올린다. 로그인이 풀리면(401) 힌트를 지우고 다시 버튼으로 돌아간다.
+// 서버는 사람·문장마다 최고 기록 하나만 남기므로 더 높은 기록일 때만 갱신된다.
 // 순위는 문장마다 따로 매긴다 — 같은 문장끼리만 비교하고, 문장을 골라 그 문장의 랭킹을 볼 수 있다.
 // 서버에 연결하지 못하면 이 기기의 연습 문장으로 이어 가고, 최고 기록은 이 기기에만 남는다.
 
 const LIVE_MIN_MS = 800 // 이보다 짧을 땐 타수가 튀어서 "-"로 둔다
+const LOGIN_HINT_KEY = 'ariana-test-typing-login-hint' // 이 기기에서 프로필을 읽는 데 성공한 적이 있으면 '1' (닉네임·id는 저장하지 않는다)
 const RANDOM = 'random' // 문장 선택: 무작위
 
 function readStored(key: string): string | null {
@@ -41,6 +45,14 @@ function writeStored(key: string, value: string) {
     window.localStorage.setItem(key, value)
   } catch {
     // 저장이 막힌 환경(시크릿 모드 등)에서는 이번 방문 동안만 유지된다
+  }
+}
+
+function clearStored(key: string) {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // 막힌 환경에서는 할 일이 없다
   }
 }
 
@@ -100,6 +112,7 @@ export default function MinigameTypingTemplate() {
   const [finished, setFinished] = useState<Finished | null>(null)
   const [best, setBest] = useState(() => parseBest(readStored(BEST_STORAGE_KEY)))
   const [profile, setProfile] = useState<TypingProfile | null>(null) // 이번 방문에서 읽은 프로필(없으면 아직 안 읽었거나 로그인 안 함)
+  const [autoJoin, setAutoJoin] = useState(() => readStored(LOGIN_HINT_KEY) === '1') // 이전에 프로필을 읽은 적이 있어 자동으로 올린다
   const [stop, setStop] = useState<TypingStop | null>(null) // 서버가 시계를 멈추고 정한 시간·타수(아직 랭킹에는 안 올라감)
   const [submit, setSubmit] = useState<Submit>({ status: 'idle' })
   const [rankingData, setRankingData] = useState<{ id: string; rows: RankingRow[] } | null>(null)
@@ -189,10 +202,11 @@ export default function MinigameTypingTemplate() {
       return
     }
     if (who) await claimWith(r, who)
+    else if (autoJoin) await joinRanking(r) // 이 기기에서 프로필을 읽은 적이 있으면 버튼 없이 바로 올린다
     else setSubmit({ status: 'idle' })
   }
 
-  // "랭킹에 올리기": 프로필을 아직 안 읽었으면 지금 읽고(로그인 안 했으면 안내), 읽은 프로필로 기록을 올린다.
+  // 프로필을 읽어 기록을 올린다. 프로필을 아직 안 읽었으면 지금 읽고(로그인 안 했으면 안내), 읽은 프로필로 올린다.
   const joinRanking = async (r: Round) => {
     let who = profile
     if (!who) {
@@ -200,10 +214,17 @@ export default function MinigameTypingTemplate() {
       try {
         who = await loadProfile(() => client.get<unknown>('/account/v1/users'))
       } catch (error) {
+        if (error instanceof ProfileError && error.reason === 'login_required') {
+          // 로그인이 풀렸다: 다음부터는 자동으로 읽지 않고 버튼으로 돌아간다.
+          clearStored(LOGIN_HINT_KEY)
+          setAutoJoin(false)
+        }
         setSubmit({ status: 'error', message: describeProfileError(error), retry: true })
         return
       }
       setProfile(who)
+      writeStored(LOGIN_HINT_KEY, '1') // 프로필을 읽는 데 성공했다: 이 기기에서는 다음부터 자동으로 올린다
+      setAutoJoin(true)
     }
     await claimWith(r, who)
   }
@@ -341,8 +362,10 @@ export default function MinigameTypingTemplate() {
             <>
               랭킹 이름: <strong style={{ color: color.text.primary }}>{profile.nickname}</strong> (b.stage 프로필)
             </>
+          ) : autoJoin ? (
+            '로그인한 b.stage 프로필 닉네임으로 기록이 자동으로 올라가요.'
           ) : (
-            '랭킹에는 로그인한 b.stage 프로필 닉네임으로 올라가요.'
+            '랭킹에는 로그인한 b.stage 프로필 닉네임으로 올라가요. 처음 한 번만 버튼을 눌러 주세요.'
           )}
         </p>
 
@@ -494,15 +517,15 @@ export default function MinigameTypingTemplate() {
           >
             {finished.plausible ? (
               <>
-                <p style={{ ...textStyle('20/title/semibold'), color: color.text.primary, margin: 0 }}>
-                  {shown ? (shown.isBest ? '🎉 이 문장 내 최고 기록이에요!' : '완료! 👏') : finished.record ? '🎉 새 기록이에요!' : '완료! 👏'}
+                <p style={{ ...textStyle('20/title/semibold'), color: color.text.primary, margin: 0, wordBreak: 'keep-all' }}>
+                  {shown ? describeOutcome(shown).headline : finished.record ? '🎉 새 기록이에요!' : '완료! 👏'}
                 </p>
-                <p style={{ ...textStyle('15/body/reg'), color: color.text.secondary, margin: 0 }}>
-                  {formatSeconds(showMs)} 동안 분당 <strong style={{ color: color.text.primary }}>{showCpm}타</strong>
-                  {shown && (
+                <p style={{ ...textStyle('15/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
+                  {shown ? (
+                    describeOutcome(shown).detail
+                  ) : (
                     <>
-                      {' '}
-                      · 이 문장 <strong style={{ color: color.text.primary }}>{shown.rank}위</strong>
+                      {formatSeconds(showMs)} 동안 분당 <strong style={{ color: color.text.primary }}>{showCpm}타</strong>
                     </>
                   )}
                 </p>
@@ -523,8 +546,8 @@ export default function MinigameTypingTemplate() {
             {online && finished.plausible && stop !== null && submit.status === 'idle' && (
               <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
                 {profile
-                  ? '이 기록을 랭킹에 올릴 수 있어요.'
-                  : '로그인한 b.stage 프로필 닉네임으로 이 기록을 랭킹에 올릴 수 있어요.'}
+                  ? '이 기록을 랭킹에 올릴 수 있어요. 더 높은 기록일 때만 순위가 바뀌어요.'
+                  : '로그인한 b.stage 프로필 닉네임으로 이 기록을 랭킹에 올릴 수 있어요. 더 높은 기록일 때만 순위가 바뀌어요.'}
               </p>
             )}
             {!online && (
