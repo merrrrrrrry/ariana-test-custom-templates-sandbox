@@ -60,6 +60,13 @@ export function isNicknameMatch(a: string, b: string): boolean {
   return key(a) !== '' && key(a) === key(b)
 }
 
+/** 랭킹 줄들 중 내 닉네임의 순위(없으면 0). 시작 화면은 상위 몇 명만 받아 오므로 그 안에 없으면 0이다. */
+export function myRankIn(ranking: readonly { rank: number; nickname: string }[], nickname: string | null): number {
+  if (!nickname) return 0
+  const mine = ranking.find((row) => isNicknameMatch(row.nickname, nickname))
+  return mine ? mine.rank : 0
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
@@ -112,16 +119,39 @@ export interface PhraseRanking {
   rows: RankingRow[]
 }
 
-export function parseRanking(value: unknown): PhraseRanking | null {
-  if (!isObject(value) || !isPhraseId(value.phraseId) || !Array.isArray(value.ranking)) return null
+function parseRows(value: unknown): RankingRow[] | null {
+  if (!Array.isArray(value)) return null
   const rows: RankingRow[] = []
-  for (const row of value.ranking) {
+  for (const row of value) {
     if (!isObject(row)) return null
     const { rank, nickname, cpm } = row
     if (!isCount(rank) || typeof nickname !== 'string' || !isCount(cpm)) return null
     rows.push({ rank, nickname, cpm })
   }
-  return { phraseId: value.phraseId, rows }
+  return rows
+}
+
+export function parseRanking(value: unknown): PhraseRanking | null {
+  if (!isObject(value) || !isPhraseId(value.phraseId)) return null
+  const rows = parseRows(value.ranking)
+  return rows ? { phraseId: value.phraseId, rows } : null
+}
+
+/** 실시간 랭킹 시작 화면의 문장 박스 하나: 문장과 그 문장의 상위 순위 */
+export interface PhraseBoard extends PhraseInfo {
+  ranking: RankingRow[]
+}
+
+export function parseOverview(value: unknown): PhraseBoard[] | null {
+  if (!isObject(value) || !Array.isArray(value.phrases)) return null
+  const boards: PhraseBoard[] = []
+  for (const item of value.phrases) {
+    const phrase = parsePhrase(item)
+    const rows = isObject(item) ? parseRows(item.ranking) : null
+    if (!phrase || !rows) return null
+    boards.push({ ...phrase, ranking: rows })
+  }
+  return boards
 }
 
 /** 서버 오류를 팬에게 보여 줄 말로 바꾼다. 서버 코드 문자열은 화면에 그대로 내보내지 않는다. */
@@ -199,6 +229,8 @@ export interface TypingApi {
   claim(roundId: string, who: Contender): Promise<TypingResult>
   /** 그 문장의 상위 순위(같은 문장끼리만 비교한다) */
   ranking(phraseId: string, limit?: number): Promise<RankingRow[]>
+  /** 모든 문장의 상위 순위를 한 번에(실시간 랭킹 시작 화면) */
+  overview(limit?: number): Promise<PhraseBoard[]>
 }
 
 export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetchFn: FetchLike }): TypingApi {
@@ -259,6 +291,12 @@ export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetc
       // 다른 문장의 순위가 섞여 들어오면 쓰지 않는다
       if (!parsed || parsed.phraseId !== phraseId) throw new Error('unexpected typing response')
       return parsed.rows
+    },
+    async overview(limit = 10) {
+      const n = Math.min(Math.max(Math.trunc(limit), 1), 50)
+      const boards = parseOverview(await call(`/api/typing/overview?limit=${n}`, { method: 'GET' }))
+      if (!boards) throw new Error('unexpected typing response')
+      return boards
     },
   }
 }
