@@ -3,8 +3,11 @@ import {
   TypingHttpError,
   createTypingApi,
   describeError,
+  describeOutcome,
   isNicknameMatch,
   isRetryable,
+  myRankIn,
+  parseOverview,
   parsePhrases,
   parseRanking,
   parseResult,
@@ -59,6 +62,39 @@ assert.equal(parseRanking({ ranking: [] }), null)
 assert.equal(parseRanking({ phraseId: P0, ranking: [{ rank: 1, nickname: 5, cpm: 300 }] }), null)
 assert.equal(parseRanking({}), null)
 
+// 전체 문장 랭킹(실시간 랭킹 시작 화면)
+const board = (phraseId: string, phrase: string, ranking: unknown) => ({ phraseId, phrase, ranking })
+assert.deepEqual(
+  parseOverview({
+    phrases: [
+      board(P0, '가나다', [{ rank: 1, nickname: '메리', cpm: 400 }]),
+      board(P1, '라마바', []),
+    ],
+  }),
+  [
+    { phraseId: P0, phrase: '가나다', ranking: [{ rank: 1, nickname: '메리', cpm: 400 }] },
+    { phraseId: P1, phrase: '라마바', ranking: [] },
+  ],
+)
+assert.equal(parseOverview({ phrases: [board(P0, '가나다', 'x')] }), null) // 순위가 배열이 아님
+assert.equal(parseOverview({ phrases: [board('bad', '가나다', [])] }), null) // 문장 id 모양
+assert.equal(parseOverview({ phrases: [board(P0, '가나다', [{ rank: 1, nickname: 5, cpm: 1 }])] }), null)
+assert.equal(parseOverview({}), null)
+assert.equal(parseOverview(null), null)
+assert.equal(myRankIn([{ rank: 1, nickname: '번개손' }, { rank: 2, nickname: 'Star Girl' }], 'stargirl'), 2)
+assert.equal(myRankIn([{ rank: 1, nickname: '번개손' }], '메리'), 0)
+assert.equal(myRankIn([{ rank: 1, nickname: '번개손' }], null), 0)
+assert.equal(myRankIn([], '메리'), 0)
+
+// 올린 결과 문구: 더 높은 기록이면 갱신, 아니면 기존 최고 기록이 유지된다고 알려 준다
+const better = describeOutcome({ phraseId: P0, cpm: 320, ms: 7500, isBest: true, bestCpm: 320, rank: 2 })
+assert.ok(better.headline.includes('최고'))
+assert.equal(better.detail, '7.5초 동안 분당 320타 · 이 문장 2위')
+const worse = describeOutcome({ phraseId: P0, cpm: 280, ms: 8600, isBest: false, bestCpm: 320, rank: 2 })
+assert.ok(!worse.headline.includes('최고'))
+assert.ok(worse.detail.includes('280타') && worse.detail.includes('최고 320타') && worse.detail.includes('유지'))
+assert.ok(worse.detail.includes('2위'))
+
 // 오류 문구: 서버 코드 문자열을 그대로 내보내지 않고, 다시 시도해도 되는 오류만 재시도로 본다
 assert.ok(!describeError(new TypingHttpError(400, 'invalid_nickname')).includes('invalid_nickname'))
 assert.ok(!describeError(new TypingHttpError(400, 'member_required')).includes('member_required'))
@@ -90,6 +126,7 @@ const api = createTypingApi({
   serverUrl: 'https://example.test/',
   spaceId: 'ariana-test',
   fetchFn: fakeFetch((url) => {
+    if (url.includes('/api/typing/overview')) return json(200, { phrases: [board(P0, '안녕하세요', [])] })
     if (url.endsWith('/api/typing/phrases')) return json(200, { phrases: [{ phraseId: P0, phrase: '안녕하세요' }] })
     if (url.endsWith('/api/typing/rounds')) return json(200, { roundId: ID, phraseId: P0, phrase: '안녕하세요' })
     if (url.endsWith('/begin')) return json(200, { ok: true })
@@ -105,6 +142,7 @@ await api.begin(ID)
 assert.deepEqual(await api.finish(ID, '안녕하세요'), stopped)
 assert.deepEqual(await api.claim(ID, { nickname: '메리', memberId: 'member-1' }), result)
 assert.deepEqual(await api.ranking(P0, 999), [])
+assert.deepEqual(await api.overview(0), [{ phraseId: P0, phrase: '안녕하세요', ranking: [] }])
 assert.equal(calls[0].url, 'https://example.test/api/typing/phrases')
 assert.equal(calls[1].url, 'https://example.test/api/typing/rounds')
 assert.equal(calls[1].init.body, undefined) // 문장을 고르지 않으면 본문 없음(서버가 무작위로 낸다)
@@ -115,6 +153,7 @@ assert.deepEqual(JSON.parse(String(calls[4].init.body)), { text: '안녕하세�
 assert.equal(calls[5].url, `https://example.test/api/typing/rounds/${ID}/claim`)
 assert.deepEqual(JSON.parse(String(calls[5].init.body)), { nickname: '메리', memberId: 'member-1' })
 assert.equal(calls[6].url, `https://example.test/api/typing/ranking?phraseId=${P0}&limit=50`)
+assert.equal(calls[7].url, 'https://example.test/api/typing/overview?limit=1') // limit은 1~50으로 맞춰 보낸다
 for (const c of calls) {
   const headers = c.init.headers as Record<string, string>
   assert.equal(headers['X-Bmf-Space-Id'], 'ariana-test')
