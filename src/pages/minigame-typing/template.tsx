@@ -34,6 +34,9 @@ import type {
 import { ProfileError, describeProfileError, loadProfile } from '../../shared/typingProfile'
 import type { TypingProfile } from '../../shared/typingProfile'
 import { client } from '../../shared/client'
+import { loadTypingSettings } from '../../shared/loadTypingSettings'
+import { adjustRank, applyHidden, visiblePhrases } from '../../shared/typingSettings'
+import type { TypingSettings } from '../../shared/typingSettings'
 
 // 가사 빨리 치기 — 한 화면씩 바뀐다.
 //   1) 실시간 랭킹(시작 화면): 문장 박스마다 그 문장의 상위 순위(1~3위는 메달)가 5초마다 갱신된다. 박스를 누르면 바로 도전한다.
@@ -41,7 +44,11 @@ import { client } from '../../shared/client'
 //   3) 결과: 내 기록과 그 문장의 실시간 랭킹. "도전하기"를 누르면 1)로 돌아간다.
 // 문장과 시간은 서버가 정하고 잰다(다 친 순간 서버 시계가 멈춘다). 순위는 문장마다 따로 매긴다.
 //
-// 랭킹 이름은 로그인한 b.stage 회원의 프로필 닉네임이다. 프로필을 언제 읽을지는 관리 페이지에서 정한다(서버가 overview로 전해 준다):
+// 운영자 설정(문장 목록·노출 수·내 순위 표시 시점·숨긴 이름)은 어드민 /typing-game-settings가 b.stage 저장소(custom-template-data)에
+// 저장하고, 이 화면이 읽는다(관리 키 없음). 설정이 있으면 그 문장 글자로 판을 열고(서버가 시간을 잰다) 순위도 그 문장들로 받는다.
+// 설정이 없으면 랭킹 서버의 기본 문장·설정을 쓴다. 숨긴 이름은 순위에서 빼고 순위를 다시 매긴다(서버 기록은 남는다).
+//
+// 랭킹 이름은 로그인한 b.stage 회원의 프로필 닉네임이다. 프로필을 언제 읽을지는 관리 페이지에서 정한다:
 //   - 'enter'(기본): 들어오자마자 읽어 '(나)'·'내 N위'를 바로 보여 준다. 로그인 안 한 방문자에게는 사이트가 로그인 팝업을 띄운다.
 //   - 'finish': 문장을 다 친 뒤 읽는다(들어올 때 팝업 없음).
 // 어느 쪽이든 다 치면 버튼 없이 자동으로 랭킹에 올린다(서버는 사람·문장마다 최고 기록 하나만 남긴다).
@@ -53,6 +60,8 @@ import { client } from '../../shared/client'
 // 문구: useLocale().current를 따른다(한국어 외의 언어는 영어).
 
 const LIVE_MIN_MS = 800 // 이보다 짧을 땐 타수가 튀어서 "-"로 둔다
+// 입력 이벤트에서 시각을 잰다(렌더 중에는 부르지 않는다)
+const clockNow = () => performance.now()
 const REFRESH_MS = 5000 // 실시간 랭킹 갱신 간격
 
 const KO = {
@@ -177,10 +186,11 @@ interface Round {
 }
 
 // 새 판: 서버에서 받고, 안 되면 이 기기의 연습 판으로 대신한다. 실패하지 않는다.
-async function fetchRound(api: TypingApi, phraseId: string | null, phrase: string): Promise<Round> {
+// byText = 운영자 설정(b.stage 저장소)의 문장이면 문장 글자로 판을 연다(서버 기본 목록에 없는 문장일 수 있다).
+async function fetchRound(api: TypingApi, phraseId: string | null, phrase: string, byText: boolean): Promise<Round> {
   if (phraseId === null) return { phrase, phraseId: null, roundId: null }
   try {
-    const r = await api.createRound(phraseId)
+    const r = byText ? await api.createRoundFor(phrase) : await api.createRound(phraseId)
     return { phrase: r.phrase, phraseId: r.phraseId, roundId: r.roundId }
   } catch {
     return { phrase, phraseId: null, roundId: null }
@@ -238,7 +248,9 @@ function TypingGame() {
   const [screen, setScreen] = useState<Screen>('ranking')
   const [boards, setBoards] = useState<PhraseBoard[] | null>(null) // 실시간 랭킹(문장 박스). null = 불러오는 중
   const [boardsFailed, setBoardsFailed] = useState(false)
-  const [profileTiming, setProfileTiming] = useState<ProfileTiming | null>(null) // 서버에서 받기 전에는 null
+  const [profileTiming, setProfileTiming] = useState<ProfileTiming | null>(null) // 설정을 받기 전에는 null
+  // 운영자 설정: undefined = 읽는 중, null = 저장된 설정 없음(서버 기본값), 값 = b.stage 저장소의 설정
+  const [settings, setSettings] = useState<TypingSettings | null | undefined>(undefined)
   const [round, setRound] = useState<Round | null>(null) // 도전 중인 판. null = 문장을 가져오는 중
   const [phraseRows, setPhraseRows] = useState<{ id: string; rows: RankingRow[] } | null>(null) // 결과 화면의 그 문장 랭킹
   const [phraseRowsFailed, setPhraseRowsFailed] = useState<string | null>(null)
@@ -285,17 +297,35 @@ function TypingGame() {
     return task
   }
 
-  // 1) 실시간 랭킹: 이 화면이 보이는 동안 5초마다 모든 문장의 상위 순위를 다시 불러온다
+  // 운영자 설정은 실시간 랭킹 화면에 들어올 때마다 다시 읽는다(어드민에서 바꾼 값이 1분 안에 닿는다)
   useEffect(() => {
     if (screen !== 'ranking') return
     let alive = true
+    void loadTypingSettings().then((s) => {
+      if (!alive) return
+      setSettings(s)
+      if (s) setProfileTiming(s.profileTiming)
+    })
+    return () => {
+      alive = false
+    }
+  }, [screen])
+
+  // 1) 실시간 랭킹: 이 화면이 보이는 동안 5초마다 모든 문장의 상위 순위를 다시 불러온다
+  //    설정이 있으면 그 노출 문장들로, 없으면 서버의 기본 목록으로. 설정을 읽는 중에는 기다린다.
+  useEffect(() => {
+    if (screen !== 'ranking' || settings === undefined) return
+    let alive = true
+    const phrases = settings ? visiblePhrases(settings) : null
     const load = () => {
-      api
-        .overview(10)
+      const request = phrases
+        ? api.boards(phrases, 10).then((b) => ({ boards: b, timing: null }))
+        : api.overview(10).then((o) => ({ boards: o.boards, timing: o.profileTiming }))
+      request
         .then((o) => {
           if (!alive) return
           setBoards(o.boards)
-          setProfileTiming(o.profileTiming)
+          if (o.timing) setProfileTiming(o.timing)
           setBoardsFailed(false)
         })
         .catch(() => {
@@ -310,7 +340,7 @@ function TypingGame() {
       alive = false
       window.clearInterval(id)
     }
-  }, [api, screen, refreshTick])
+  }, [api, screen, refreshTick, settings])
 
   // 관리에서 '들어오자마자'로 정했으면 랭킹 서버에 연결된 뒤 바로 프로필을 읽어 '(나)'·'내 N위'를 보여 준다
   useEffect(() => {
@@ -425,7 +455,7 @@ function TypingGame() {
     resetPlay()
     setScreen('play')
     const mine = ++requestRef.current
-    void fetchRound(api, phraseId, phrase).then((r) => {
+    void fetchRound(api, phraseId, phrase, Boolean(settings)).then((r) => {
       if (requestRef.current === mine) setRound(r)
     })
   }
@@ -461,7 +491,7 @@ function TypingGame() {
     const value = e.target.value
     let t0 = startAt
     if (t0 === null && value.length > 0) {
-      t0 = performance.now()
+      t0 = clockNow()
       setStartAt(t0)
       setNow(t0)
       setRunning(true)
@@ -469,7 +499,7 @@ function TypingGame() {
     }
     setTyped(value)
     if (t0 !== null && isComplete(target, value)) {
-      const ms = performance.now() - t0
+      const ms = clockNow() - t0
       const cpm = strokesPerMinute(targetStrokes, ms)
       // 사람이 낼 수 없는 속도(붙여넣기·자동 입력 등)는 기록으로 인정하지 않고 서버에도 보내지 않는다.
       const plausible = isPlausibleCpm(cpm)
@@ -493,20 +523,31 @@ function TypingGame() {
     }
   }
 
+  // 숨긴 이름(운영자 설정)은 순위에서 빼고 다시 매긴다
+  const hidden = settings?.hidden ?? []
+  const rawResultRows = phraseRows && phraseRows.id === round?.phraseId ? phraseRows.rows : null
+  const resultRows = rawResultRows && round?.phraseId ? applyHidden(rawResultRows, round.phraseId, hidden) : rawResultRows
+
   // 서버가 시계를 멈췄으면(stop) 그 값이, 랭킹에 올렸으면(shown) 그 결과가 최종 값이다. 서버가 없으면 이 기기에서 잰 값.
-  const shown = submit.status === 'done' ? submit.result : null
+  const serverResult = submit.status === 'done' ? submit.result : null
+  const shown = serverResult
+    ? { ...serverResult, rank: adjustRank(serverResult.rank, rawResultRows ?? [], serverResult.phraseId, hidden) }
+    : null
   const fixed = shown ?? stop
   const showCpm = fixed ? fixed.cpm : finished ? (finished.plausible ? finished.cpm : 0) : isPlausibleCpm(liveCpm) ? liveCpm : 0
   const showMs = fixed ? fixed.ms : elapsed
   const canRetryPost =
     finished && finished.plausible && round && online && stop !== null && submit.status === 'error' && submit.retry
 
-  // 서버에 연결하지 못했으면 이 기기의 연습 문장으로 박스를 만든다(랭킹 없음)
-  const offlineBoards: PhraseBoard[] = PHRASES.map((phrase, i) => ({ phraseId: `local-${i}`, phrase, ranking: [] }))
-  const shownBoards = boards ?? (boardsFailed ? offlineBoards : null)
+  // 서버에 연결하지 못했으면 연습 문장(운영자 설정이 있으면 그 문장, 없으면 이 기기의 기본 문장)으로 박스를 만든다(랭킹 없음)
+  const practicePhrases = settings ? visiblePhrases(settings) : PHRASES
+  const offlineBoards: PhraseBoard[] = practicePhrases.map((phrase, i) => ({ phraseId: `local-${i}`, phrase, ranking: [] }))
   const offline = boards === null && boardsFailed
+  const shownBoards = (boards ?? (boardsFailed ? offlineBoards : null))?.map((b) => ({
+    ...b,
+    ranking: applyHidden(b.ranking, b.phraseId, hidden),
+  })) ?? null
   const phraseNo = round?.phraseId && boards ? boards.findIndex((b) => b.phraseId === round.phraseId) + 1 : 0
-  const resultRows = phraseRows && phraseRows.id === round?.phraseId ? phraseRows.rows : null
 
   const profileLine =
     profileState.status === 'ready' ? (
