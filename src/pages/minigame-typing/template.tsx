@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent } from 'react'
-import { createTemplate } from '@bstage-sdk/react'
+import { BstageLocaleProvider, createTemplate, useLocale, useMessages } from '@bstage-sdk/react'
 import { color, shadow, textStyle } from '@bstage-sdk/design/user'
 import {
   BEST_STORAGE_KEY,
@@ -18,27 +18,139 @@ import {
   describeOutcome,
   isNicknameMatch,
   isRetryable,
+  medalOf,
   myRankIn,
+  uiLangOf,
 } from '../../shared/typingApi'
-import type { PhraseBoard, RankingRow, TypingApi, TypingResult, TypingStop } from '../../shared/typingApi'
+import type {
+  PhraseBoard,
+  ProfileTiming,
+  RankingRow,
+  TypingApi,
+  TypingResult,
+  TypingStop,
+  UiLang,
+} from '../../shared/typingApi'
 import { ProfileError, describeProfileError, loadProfile } from '../../shared/typingProfile'
 import type { TypingProfile } from '../../shared/typingProfile'
 import { client } from '../../shared/client'
 
 // 가사 빨리 치기 — 한 화면씩 바뀐다.
-//   1) 실시간 랭킹(시작 화면): 문장 박스마다 그 문장의 상위 순위가 5초마다 갱신된다. 박스를 누르면 바로 그 문장에 도전한다.
+//   1) 실시간 랭킹(시작 화면): 문장 박스마다 그 문장의 상위 순위(1~3위는 메달)가 5초마다 갱신된다. 박스를 누르면 바로 도전한다.
 //   2) 도전: 문장을 그대로 따라 친다. 첫 글자에서 시간이 시작되고, 문장이 정확히 같아지면 끝난다.
 //   3) 결과: 내 기록과 그 문장의 실시간 랭킹. "도전하기"를 누르면 1)로 돌아간다.
 // 문장과 시간은 서버가 정하고 잰다(다 친 순간 서버 시계가 멈춘다). 순위는 문장마다 따로 매긴다.
-// 랭킹 이름은 따로 입력받지 않고 로그인한 b.stage 회원의 프로필 닉네임을 쓴다. 프로필은 기록을 올릴 때만 읽는다(로그인 안 한
-// 방문자에게 이 API를 부르면 사이트가 로그인 팝업을 띄운다). 처음 한 번은 팬이 "랭킹에 올리기"를 누르고, 프로필을 읽는 데
-// 성공하면 "로그인돼 있음" 힌트를 이 기기에 남겨 그다음부터는 다 칠 때마다 자동으로 올린다. 로그인이 풀리면(401) 힌트를 지우고
-// 다시 버튼으로 돌아간다. 서버는 사람·문장마다 최고 기록 하나만 남기므로 더 높은 기록일 때만 갱신된다.
-// 서버에 연결하지 못하면 이 기기의 연습 문장으로 도전할 수 있고(랭킹 미등록), 최고 기록은 이 기기에만 남는다.
+//
+// 랭킹 이름은 로그인한 b.stage 회원의 프로필 닉네임이다. 프로필을 언제 읽을지는 관리 페이지에서 정한다(서버가 overview로 전해 준다):
+//   - 'enter'(기본): 들어오자마자 읽어 '(나)'·'내 N위'를 바로 보여 준다. 로그인 안 한 방문자에게는 사이트가 로그인 팝업을 띄운다.
+//   - 'finish': 문장을 다 친 뒤 읽는다(들어올 때 팝업 없음).
+// 어느 쪽이든 다 치면 버튼 없이 자동으로 랭킹에 올린다(서버는 사람·문장마다 최고 기록 하나만 남긴다).
+// 프로필은 한 방문에 한 번만 읽는다 — 로그인이 필요하다고 나오면 다시 부르지 않는다(팝업이 반복되지 않게). 팬이 "다시 올리기"를
+// 누를 때만 다시 읽는다. (이전에는 "로그인했던 기기" 힌트를 localStorage에 남겼지만, 라이브 팬 화면은 격리 프레임이라
+// localStorage를 쓸 수 없어 힌트가 남지 않았다 — 그래서 들어올 때 내 순위가 안 보이고 자동 올리기도 안 되던 문제를 고쳤다.)
+// 서버에 연결하지 못하면 이 기기의 연습 문장으로 도전할 수 있고(랭킹 미등록), 최고 기록은 이 기기에만 남는다(막힌 환경에서는 이번 방문만).
+// 색: 버튼·강조는 스테이지 컬러(color.picker.*), 나머지 배경·글자·테두리는 디자인 토큰(라이트/다크는 스테이지 설정을 따른다).
+// 문구: useLocale().current를 따른다(한국어 외의 언어는 영어).
 
 const LIVE_MIN_MS = 800 // 이보다 짧을 땐 타수가 튀어서 "-"로 둔다
 const REFRESH_MS = 5000 // 실시간 랭킹 갱신 간격
-const LOGIN_HINT_KEY = 'ariana-test-typing-login-hint' // 이 기기에서 프로필을 읽는 데 성공한 적이 있으면 '1' (닉네임·id는 저장하지 않는다)
+
+const KO = {
+  title: '가사 빨리 치기 ⌨️ 실시간 랭킹',
+  pickHint: '도전할 문장을 눌러 주세요.',
+  nameLabel: '랭킹 이름:',
+  profileSuffix: '(b.stage 프로필)',
+  profileLoading: '내 프로필을 확인하는 중…',
+  autoNote: '다 치면 로그인한 b.stage 프로필 닉네임으로 기록이 자동으로 올라가요.',
+  loginNeeded: '로그인하면 b.stage 프로필 닉네임으로 기록이 자동으로 올라가요.',
+  offline: '랭킹 서버에 연결하지 못했어요. 연습 판으로 도전할 수 있어요(랭킹에는 올라가지 않고, 최고 기록은 이 기기에만 남아요).',
+  loadingRanking: '랭킹을 불러오는 중이에요…',
+  back: '← 실시간 랭킹',
+  phraseNo: '{{n}}번 문장',
+  practice: '연습 판',
+  statCpm: '타수 (분당)',
+  statTime: '입력 시간',
+  statBest: '내 최고 타수',
+  seconds: '{{s}}초',
+  fetchingPhrase: '문장을 가져오는 중이에요…',
+  placeholder: '여기에 입력하세요',
+  inputLabel: '따라 칠 문장 입력',
+  playHint: '첫 글자를 치면 시간이 시작돼요 · Esc로 이 문장을 처음부터 다시 칠 수 있어요',
+  practiceHint: '랭킹 서버에 연결하지 못해 연습 판이에요 · 최고 기록은 이 기기에만 저장돼요',
+  done: '완료! 👏',
+  newRecord: '🎉 새 기록이에요!',
+  nice: '잘했어요!',
+  localResult: '{{time}} 동안 분당 {{cpm}}타',
+  notPlausible: '사람이 칠 수 있는 속도를 넘어서 이번 판은 기록으로 인정되지 않아요. 직접 쳐서 다시 도전해 주세요.',
+  sending: '랭킹에 올리는 중…',
+  offlineResult: '랭킹 서버에 연결하지 못해 연습 판으로 진행했어요. 이 기록은 이 기기에만 남아요.',
+  retryPost: '다시 올리기',
+  thisRanking: '이 문장 실시간 랭킹',
+  loading: '불러오는 중…',
+  rankingFailed: '랭킹을 불러오지 못했어요.',
+  firstRecord: '이 문장은 아직 기록이 없어요. 첫 기록의 주인공이 되어 보세요!',
+  sameAgain: '같은 문장 다시',
+  challenge: '도전하기',
+  challengeHint: '도전하기를 누르면 실시간 랭킹으로 돌아가요',
+  live: '5초마다 갱신',
+  disconnected: '연결 안 됨',
+  myRank: '내 {{n}}위',
+  noRecords: '아직 기록이 없어요',
+  rankN: '{{n}}위',
+  me: '(나)',
+  cpm: '{{n}}타',
+}
+
+const EN: typeof KO = {
+  title: 'Lyrics Speed Typing ⌨️ Live Ranking',
+  pickHint: 'Tap a line to take the challenge.',
+  nameLabel: 'Ranking name:',
+  profileSuffix: '(b.stage profile)',
+  profileLoading: 'Checking your profile…',
+  autoNote: 'When you finish, your record is posted automatically under your b.stage profile nickname.',
+  loginNeeded: 'Log in and your records will be posted automatically under your b.stage profile nickname.',
+  offline: "Couldn't reach the ranking server. You can still practice (not ranked; your best stays on this device).",
+  loadingRanking: 'Loading the ranking…',
+  back: '← Live ranking',
+  phraseNo: 'Line {{n}}',
+  practice: 'Practice',
+  statCpm: 'Speed (CPM)',
+  statTime: 'Time',
+  statBest: 'My best',
+  seconds: '{{s}}s',
+  fetchingPhrase: 'Getting a line…',
+  placeholder: 'Type here',
+  inputLabel: 'Type the line',
+  playHint: 'The timer starts at your first keystroke · Press Esc to restart this line',
+  practiceHint: "Practice round (couldn't reach the ranking server) · your best is saved on this device only",
+  done: 'Done! 👏',
+  newRecord: '🎉 New record!',
+  nice: 'Nice!',
+  localResult: '{{cpm}} CPM in {{time}}',
+  notPlausible: "That speed isn't humanly possible, so this round doesn't count. Please type it yourself and try again.",
+  sending: 'Posting to the ranking…',
+  offlineResult: "Played as practice (couldn't reach the ranking server). This record stays on this device only.",
+  retryPost: 'Try again',
+  thisRanking: 'Live ranking for this line',
+  loading: 'Loading…',
+  rankingFailed: "Couldn't load the ranking.",
+  firstRecord: 'No records on this line yet. Be the first!',
+  sameAgain: 'Same line again',
+  challenge: 'Challenge',
+  challengeHint: 'Challenge takes you back to the live ranking',
+  live: 'Updates every 5s',
+  disconnected: 'Offline',
+  myRank: 'My #{{n}}',
+  noRecords: 'No records yet',
+  rankN: '#{{n}}',
+  me: '(me)',
+  cpm: '{{n}} CPM',
+}
+
+// 한국어 외의 언어는 영어 문구를 쓴다(uiLangOf와 같은 규칙)
+const MESSAGES = { ko: KO, en: EN, ja: EN, 'zh-CN': EN, 'zh-TW': EN, es: EN, vi: EN }
+
+type T = ReturnType<typeof useMessages<typeof MESSAGES>>
 
 type Screen = 'ranking' | 'play' | 'result'
 
@@ -54,19 +166,9 @@ function writeStored(key: string, value: string) {
   try {
     window.localStorage.setItem(key, value)
   } catch {
-    // 저장이 막힌 환경(시크릿 모드 등)에서는 이번 방문 동안만 유지된다
+    // 저장이 막힌 환경(격리 프레임·시크릿 모드 등)에서는 이번 방문 동안만 유지된다
   }
 }
-
-function clearStored(key: string) {
-  try {
-    window.localStorage.removeItem(key)
-  } catch {
-    // 막힌 환경에서는 할 일이 없다
-  }
-}
-
-const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`
 
 interface Round {
   phrase: string
@@ -98,20 +200,45 @@ type Submit =
   | { status: 'done'; result: TypingResult }
   | { status: 'error'; message: string; retry: boolean }
 
+// 이번 방문에서 프로필을 읽은 상태
+type ProfileState =
+  | { status: 'idle' } // 아직 안 읽음
+  | { status: 'loading' }
+  | { status: 'ready'; profile: TypingProfile }
+  | { status: 'login_required' }
+  | { status: 'failed' }
+
+type ProfileOutcome = { ok: true; profile: TypingProfile } | { ok: false; error: unknown }
+
 const STYLES = `
 @keyframes typing-caret { 0%, 100% { border-bottom-color: var(--caret, currentColor) } 50% { border-bottom-color: transparent } }
 @keyframes typing-pop { 0% { transform: scale(.96); opacity: 0 } 100% { transform: scale(1); opacity: 1 } }
 .typing-boxes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
 @media (max-width: 560px) { .typing-boxes { grid-template-columns: minmax(0, 1fr) } }
-.typing-box:hover { filter: brightness(0.97) }
+.typing-box { position: relative }
+.typing-box::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: transparent }
+.typing-box:hover::after { background: ${color.overlay['hover-a']} }
+.typing-box:active::after { background: ${color.overlay['press-a']} }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
 `
 
 export default function MinigameTypingTemplate() {
+  return (
+    <BstageLocaleProvider>
+      <TypingGame />
+    </BstageLocaleProvider>
+  )
+}
+
+function TypingGame() {
+  const t = useMessages(MESSAGES)
+  const { current } = useLocale()
+  const lang: UiLang = uiLangOf(current)
   const api = useMemo(() => defaultTypingApi(), [])
   const [screen, setScreen] = useState<Screen>('ranking')
   const [boards, setBoards] = useState<PhraseBoard[] | null>(null) // 실시간 랭킹(문장 박스). null = 불러오는 중
   const [boardsFailed, setBoardsFailed] = useState(false)
+  const [profileTiming, setProfileTiming] = useState<ProfileTiming | null>(null) // 서버에서 받기 전에는 null
   const [round, setRound] = useState<Round | null>(null) // 도전 중인 판. null = 문장을 가져오는 중
   const [phraseRows, setPhraseRows] = useState<{ id: string; rows: RankingRow[] } | null>(null) // 결과 화면의 그 문장 랭킹
   const [phraseRowsFailed, setPhraseRowsFailed] = useState<string | null>(null)
@@ -124,19 +251,39 @@ export default function MinigameTypingTemplate() {
   const [startAt, setStartAt] = useState<number | null>(null)
   const [finished, setFinished] = useState<Finished | null>(null)
   const [best, setBest] = useState(() => parseBest(readStored(BEST_STORAGE_KEY)))
-  const [profile, setProfile] = useState<TypingProfile | null>(null) // 이번 방문에서 읽은 프로필(없으면 아직 안 읽었거나 로그인 안 함)
-  const [autoJoin, setAutoJoin] = useState(() => readStored(LOGIN_HINT_KEY) === '1') // 이전에 프로필을 읽은 적이 있어 자동으로 올린다
+  const [profileState, setProfileState] = useState<ProfileState>({ status: 'idle' })
   const [stop, setStop] = useState<TypingStop | null>(null) // 서버가 시계를 멈추고 정한 시간·타수(아직 랭킹에는 안 올라감)
   const [submit, setSubmit] = useState<Submit>({ status: 'idle' })
   const inputRef = useRef<HTMLInputElement | null>(null)
   const goRankingRef = useRef<HTMLButtonElement | null>(null)
   const beginRef = useRef<Promise<unknown> | null>(null)
   const requestRef = useRef(0)
+  const profileTaskRef = useRef<Promise<ProfileOutcome> | null>(null)
 
   const target = round?.phrase ?? ''
   const online = round?.roundId != null
   const targetStrokes = useMemo(() => keystrokeCount(target), [target])
-  const myName = profile?.nickname ?? null
+  const myName = profileState.status === 'ready' ? profileState.profile.nickname : null
+  const seconds = (ms: number) => t('seconds', { s: (ms / 1000).toFixed(1) })
+
+  // 프로필은 한 방문에 한 번만 읽는다(실패도 기억해 팝업이 반복되지 않게). again=true면 다시 읽는다("다시 올리기"를 눌렀을 때).
+  const ensureProfile = (again = false): Promise<ProfileOutcome> => {
+    if (profileTaskRef.current && !again) return profileTaskRef.current
+    setProfileState({ status: 'loading' })
+    const task = loadProfile(() => client.get<unknown>('/account/v1/users')).then(
+      (profile): ProfileOutcome => {
+        setProfileState({ status: 'ready', profile })
+        return { ok: true, profile }
+      },
+      (error: unknown): ProfileOutcome => {
+        const loginRequired = error instanceof ProfileError && error.reason === 'login_required'
+        setProfileState({ status: loginRequired ? 'login_required' : 'failed' })
+        return { ok: false, error }
+      },
+    )
+    profileTaskRef.current = task
+    return task
+  }
 
   // 1) 실시간 랭킹: 이 화면이 보이는 동안 5초마다 모든 문장의 상위 순위를 다시 불러온다
   useEffect(() => {
@@ -145,9 +292,10 @@ export default function MinigameTypingTemplate() {
     const load = () => {
       api
         .overview(10)
-        .then((b) => {
+        .then((o) => {
           if (!alive) return
-          setBoards(b)
+          setBoards(o.boards)
+          setProfileTiming(o.profileTiming)
           setBoardsFailed(false)
         })
         .catch(() => {
@@ -163,6 +311,12 @@ export default function MinigameTypingTemplate() {
       window.clearInterval(id)
     }
   }, [api, screen, refreshTick])
+
+  // 관리에서 '들어오자마자'로 정했으면 랭킹 서버에 연결된 뒤 바로 프로필을 읽어 '(나)'·'내 N위'를 보여 준다
+  useEffect(() => {
+    // ensureProfile은 ref로 한 방문에 한 번만 실행된다
+    if (profileTiming === 'enter' && !profileTaskRef.current) void ensureProfile()
+  }, [profileTiming])
 
   // 3) 결과 화면: 방금 친 문장의 랭킹을 5초마다 다시 불러온다
   const resultPhraseId = round?.phraseId ?? null
@@ -214,49 +368,32 @@ export default function MinigameTypingTemplate() {
     try {
       const result = await api.claim(r.roundId, { nickname: who.nickname, memberId: who.memberId })
       setSubmit({ status: 'done', result })
-      setRefreshTick((t) => t + 1) // 방금 올린 기록이 랭킹에 바로 보이게
+      setRefreshTick((n) => n + 1) // 방금 올린 기록이 랭킹에 바로 보이게
     } catch (error) {
-      setSubmit({ status: 'error', message: describeError(error), retry: isRetryable(error) })
+      setSubmit({ status: 'error', message: describeError(error, lang), retry: isRetryable(error) })
     }
   }
 
-  // 다 친 순간 서버에 알려 시계를 멈춘다(이름은 아직 필요 없다). 프로필을 이미 읽었으면 바로 올린다.
-  const stopClock = async (r: Round, text: string, who: TypingProfile | null) => {
+  // 프로필로 기록을 올린다(자동). again=true면 프로필을 다시 읽는다(로그인 후 "다시 올리기").
+  const joinRanking = async (r: Round, again = false) => {
+    setSubmit({ status: 'sending' })
+    const outcome = await ensureProfile(again)
+    if (outcome.ok) await claimWith(r, outcome.profile)
+    else setSubmit({ status: 'error', message: describeProfileError(outcome.error, lang), retry: true })
+  }
+
+  // 다 친 순간 서버에 알려 시계를 멈추고, 버튼 없이 바로 랭킹에 올린다.
+  const stopClock = async (r: Round, text: string) => {
     if (r.roundId === null) return
     setSubmit({ status: 'sending' })
     try {
       await beginRef.current // 첫 글자 신호가 서버에 닿은 뒤에 끝 신호를 보낸다
       setStop(await api.finish(r.roundId, text))
     } catch (error) {
-      setSubmit({ status: 'error', message: describeError(error), retry: false })
+      setSubmit({ status: 'error', message: describeError(error, lang), retry: false })
       return
     }
-    if (who) await claimWith(r, who)
-    else if (autoJoin) await joinRanking(r) // 이 기기에서 프로필을 읽은 적이 있으면 버튼 없이 바로 올린다
-    else setSubmit({ status: 'idle' })
-  }
-
-  // 프로필을 읽어 기록을 올린다. 프로필을 아직 안 읽었으면 지금 읽고(로그인 안 했으면 안내), 읽은 프로필로 올린다.
-  const joinRanking = async (r: Round) => {
-    let who = profile
-    if (!who) {
-      setSubmit({ status: 'sending' })
-      try {
-        who = await loadProfile(() => client.get<unknown>('/account/v1/users'))
-      } catch (error) {
-        if (error instanceof ProfileError && error.reason === 'login_required') {
-          // 로그인이 풀렸다: 다음부터는 자동으로 읽지 않고 버튼으로 돌아간다.
-          clearStored(LOGIN_HINT_KEY)
-          setAutoJoin(false)
-        }
-        setSubmit({ status: 'error', message: describeProfileError(error), retry: true })
-        return
-      }
-      setProfile(who)
-      writeStored(LOGIN_HINT_KEY, '1') // 프로필을 읽는 데 성공했다: 이 기기에서는 다음부터 자동으로 올린다
-      setAutoJoin(true)
-    }
-    await claimWith(r, who)
+    await joinRanking(r)
   }
 
   // 도전 화면·결과 화면의 입력 상태를 모두 비운다.
@@ -280,7 +417,7 @@ export default function MinigameTypingTemplate() {
     requestRef.current += 1 // 아직 오는 중인 새 판은 버린다
     resetPlay()
     setScreen('ranking')
-    setRefreshTick((t) => t + 1)
+    setRefreshTick((n) => n + 1)
   }
 
   // 2) 문장 박스를 누르면 바로 그 문장에 도전한다. phraseId가 null이면 서버 없이 이 기기에서만 도는 연습 판이다.
@@ -344,8 +481,8 @@ export default function MinigameTypingTemplate() {
       setRunning(false)
       setFinished({ ms, cpm, record, plausible })
       setScreen('result')
-      // 다 친 순간 서버 시계를 멈춘다. 이미 프로필을 읽었으면 바로 올리고, 아니면 팬이 "랭킹에 올리기"를 누를 때 읽는다.
-      if (plausible && round.roundId) void stopClock(round, value, profile)
+      // 다 친 순간 서버 시계를 멈추고 바로 랭킹에 올린다(프로필을 아직 안 읽었으면 이때 읽는다).
+      if (plausible && round.roundId) void stopClock(round, value)
     }
   }
 
@@ -361,13 +498,8 @@ export default function MinigameTypingTemplate() {
   const fixed = shown ?? stop
   const showCpm = fixed ? fixed.cpm : finished ? (finished.plausible ? finished.cpm : 0) : isPlausibleCpm(liveCpm) ? liveCpm : 0
   const showMs = fixed ? fixed.ms : elapsed
-  const canSubmitNow =
-    finished &&
-    finished.plausible &&
-    round &&
-    online &&
-    stop !== null &&
-    (submit.status === 'idle' || (submit.status === 'error' && submit.retry))
+  const canRetryPost =
+    finished && finished.plausible && round && online && stop !== null && submit.status === 'error' && submit.retry
 
   // 서버에 연결하지 못했으면 이 기기의 연습 문장으로 박스를 만든다(랭킹 없음)
   const offlineBoards: PhraseBoard[] = PHRASES.map((phrase, i) => ({ phraseId: `local-${i}`, phrase, ranking: [] }))
@@ -376,15 +508,18 @@ export default function MinigameTypingTemplate() {
   const phraseNo = round?.phraseId && boards ? boards.findIndex((b) => b.phraseId === round.phraseId) + 1 : 0
   const resultRows = phraseRows && phraseRows.id === round?.phraseId ? phraseRows.rows : null
 
-  const profileLine = profile ? (
-    <>
-      랭킹 이름: <strong style={{ color: color.text.primary }}>{profile.nickname}</strong> (b.stage 프로필)
-    </>
-  ) : autoJoin ? (
-    '로그인한 b.stage 프로필 닉네임으로 기록이 자동으로 올라가요.'
-  ) : (
-    '랭킹에는 로그인한 b.stage 프로필 닉네임으로 올라가요. 처음 한 번만 버튼을 눌러 주세요.'
-  )
+  const profileLine =
+    profileState.status === 'ready' ? (
+      <>
+        {t('nameLabel')} <strong style={{ color: color.text.primary }}>{profileState.profile.nickname}</strong> {t('profileSuffix')}
+      </>
+    ) : profileState.status === 'loading' ? (
+      t('profileLoading')
+    ) : profileState.status === 'login_required' ? (
+      t('loginNeeded')
+    ) : (
+      t('autoNote')
+    )
 
   return (
     <div
@@ -412,23 +547,21 @@ export default function MinigameTypingTemplate() {
         {screen === 'ranking' && (
           <>
             <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0 }}>
-                가사 빨리 치기 ⌨️ 실시간 랭킹
-              </h1>
-              <LiveBadge failed={boardsFailed} />
+              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0 }}>{t('title')}</h1>
+              <LiveBadge failed={boardsFailed} t={t} />
             </header>
             <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: '-8px 0 0', wordBreak: 'keep-all' }}>
-              {profileLine} · 도전할 문장을 눌러 주세요.
+              {profileLine} · {t('pickHint')}
             </p>
 
             {offline && (
               <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: 0, wordBreak: 'keep-all' }}>
-                랭킹 서버에 연결하지 못했어요. 연습 판으로 도전할 수 있어요(랭킹에는 올라가지 않고, 최고 기록은 이 기기에만 남아요).
+                {t('offline')}
               </p>
             )}
             {shownBoards === null && (
               <p style={{ ...textStyle('15/body/reg'), color: color.text.tertiary, margin: 0, textAlign: 'center' }}>
-                랭킹을 불러오는 중이에요…
+                {t('loadingRanking')}
               </p>
             )}
             {shownBoards !== null && (
@@ -439,6 +572,7 @@ export default function MinigameTypingTemplate() {
                     board={b}
                     index={i + 1}
                     myName={myName}
+                    t={t}
                     onPick={() => challenge(offline ? null : b.phraseId, b.phrase)}
                   />
                 ))}
@@ -451,18 +585,18 @@ export default function MinigameTypingTemplate() {
           <>
             <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <button type="button" onClick={openRanking} style={backButton}>
-                ← 실시간 랭킹
+                {t('back')}
               </button>
               <span style={{ ...textStyle('12/caption/semibold'), color: color.text.secondary }}>
-                {phraseNo > 0 ? `${phraseNo}번 문장` : '연습 판'}
+                {phraseNo > 0 ? t('phraseNo', { n: phraseNo }) : t('practice')}
               </span>
             </header>
 
             {/* 실시간 기록 */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
-              <Stat label="타수 (분당)" value={showCpm > 0 ? String(showCpm) : '-'} />
-              <Stat label="입력 시간" value={startAt !== null ? formatSeconds(showMs) : '0.0초'} />
-              <Stat label="내 최고 타수" value={String(best || '-')} />
+              <Stat label={t('statCpm')} value={showCpm > 0 ? String(showCpm) : '-'} />
+              <Stat label={t('statTime')} value={seconds(startAt !== null ? showMs : 0)} />
+              <Stat label={t('statBest')} value={String(best || '-')} />
             </div>
 
             {/* 진행 막대 */}
@@ -478,7 +612,7 @@ export default function MinigameTypingTemplate() {
                   width: `${progress}%`,
                   height: '100%',
                   borderRadius: 4,
-                  background: color.surface['form-blue'],
+                  background: color.picker.button,
                   transition: 'width 120ms ease-out',
                 }}
               />
@@ -520,9 +654,9 @@ export default function MinigameTypingTemplate() {
                           color: s === 'ok' ? color.text.primary : s === 'bad' ? color.text.red : color.text.quaternary,
                           background: s === 'bad' ? color.surface['form-red-weak-a'] : undefined,
                           borderRadius: 4,
-                          borderBottom: isCursor ? `3px solid ${color.border.blue}` : '3px solid transparent',
+                          borderBottom: isCursor ? `3px solid ${color.picker.button}` : '3px solid transparent',
                           // @ts-expect-error CSS 변수는 style 타입에 없다
-                          '--caret': color.border.blue,
+                          '--caret': color.picker.button,
                           animation: isCursor && focused ? 'typing-caret 1s step-end infinite' : undefined,
                         }}
                       >
@@ -533,7 +667,7 @@ export default function MinigameTypingTemplate() {
                 </p>
               ) : (
                 <p style={{ ...textStyle('15/body/reg'), color: color.text.tertiary, margin: 0, textAlign: 'center' }}>
-                  문장을 가져오는 중이에요…
+                  {t('fetchingPhrase')}
                 </p>
               )}
             </div>
@@ -551,8 +685,8 @@ export default function MinigameTypingTemplate() {
               onPaste={(e) => e.preventDefault()}
               onDrop={(e) => e.preventDefault()}
               readOnly={!round}
-              placeholder="여기에 입력하세요"
-              aria-label="따라 칠 문장 입력"
+              placeholder={t('placeholder')}
+              aria-label={t('inputLabel')}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -563,7 +697,7 @@ export default function MinigameTypingTemplate() {
                 boxSizing: 'border-box',
                 padding: '14px 16px',
                 borderRadius: 14,
-                border: `2px solid ${focused ? color.border.blue : color.border['default-a']}`,
+                border: `2px solid ${focused ? color.picker.button : color.border['default-a']}`,
                 background: color.surface.card,
                 color: color.text.primary,
                 outline: 'none',
@@ -579,9 +713,7 @@ export default function MinigameTypingTemplate() {
                 wordBreak: 'keep-all',
               }}
             >
-              {round && !online
-                ? '랭킹 서버에 연결하지 못해 연습 판이에요 · 최고 기록은 이 기기에만 저장돼요'
-                : '첫 글자를 치면 시간이 시작돼요 · Esc로 이 문장을 처음부터 다시 칠 수 있어요'}
+              {round && !online ? t('practiceHint') : t('playHint')}
             </p>
           </>
         )}
@@ -589,16 +721,16 @@ export default function MinigameTypingTemplate() {
         {screen === 'result' && finished && (
           <>
             <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0 }}>완료! 👏</h1>
+              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0 }}>{t('done')}</h1>
               <span style={{ ...textStyle('12/caption/semibold'), color: color.text.secondary }}>
-                {phraseNo > 0 ? `${phraseNo}번 문장` : '연습 판'}
+                {phraseNo > 0 ? t('phraseNo', { n: phraseNo }) : t('practice')}
               </span>
             </header>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
-              <Stat label="타수 (분당)" value={showCpm > 0 ? String(showCpm) : '-'} highlight />
-              <Stat label="입력 시간" value={formatSeconds(showMs)} highlight />
-              <Stat label="내 최고 타수" value={String(Math.max(best, shown?.bestCpm ?? 0) || '-')} />
+              <Stat label={t('statCpm')} value={showCpm > 0 ? String(showCpm) : '-'} highlight />
+              <Stat label={t('statTime')} value={seconds(showMs)} highlight />
+              <Stat label={t('statBest')} value={String(Math.max(best, shown?.bestCpm ?? 0) || '-')} />
             </div>
 
             <div
@@ -614,47 +746,34 @@ export default function MinigameTypingTemplate() {
               {finished.plausible ? (
                 <>
                   <p style={{ ...textStyle('20/title/semibold'), color: color.text.primary, margin: 0, wordBreak: 'keep-all' }}>
-                    {shown ? describeOutcome(shown).headline : finished.record ? '🎉 새 기록이에요!' : '잘했어요!'}
+                    {shown ? describeOutcome(shown, lang).headline : finished.record ? t('newRecord') : t('nice')}
                   </p>
                   <p style={{ ...textStyle('15/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
-                    {shown ? (
-                      describeOutcome(shown).detail
-                    ) : (
-                      <>
-                        {formatSeconds(showMs)} 동안 분당 <strong style={{ color: color.text.primary }}>{showCpm}타</strong>
-                      </>
-                    )}
+                    {shown ? describeOutcome(shown, lang).detail : t('localResult', { time: seconds(showMs), cpm: showCpm })}
                   </p>
                 </>
               ) : (
                 <p style={{ ...textStyle('15/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
-                  사람이 칠 수 있는 속도를 넘어서 이번 판은 기록으로 인정되지 않아요. 직접 쳐서 다시 도전해 주세요.
+                  {t('notPlausible')}
                 </p>
               )}
               {submit.status === 'sending' && (
-                <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: 0 }}>랭킹에 올리는 중…</p>
+                <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: 0 }}>{t('sending')}</p>
               )}
               {submit.status === 'error' && (
                 <p style={{ ...textStyle('13/body/reg'), color: color.text.red, margin: 0, wordBreak: 'keep-all' }}>
                   {submit.message}
                 </p>
               )}
-              {online && finished.plausible && stop !== null && submit.status === 'idle' && (
-                <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: 0, wordBreak: 'keep-all' }}>
-                  {profile
-                    ? '이 기록을 랭킹에 올릴 수 있어요. 더 높은 기록일 때만 순위가 바뀌어요.'
-                    : '로그인한 b.stage 프로필 닉네임으로 이 기록을 랭킹에 올릴 수 있어요. 더 높은 기록일 때만 순위가 바뀌어요.'}
-                </p>
-              )}
               {!online && (
                 <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: 0, wordBreak: 'keep-all' }}>
-                  랭킹 서버에 연결하지 못해 연습 판으로 진행했어요. 이 기록은 이 기기에만 남아요.
+                  {t('offlineResult')}
                 </p>
               )}
-              {canSubmitNow && (
+              {canRetryPost && (
                 <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <button type="button" onClick={() => round && void joinRanking(round)} style={primaryButton}>
-                    {profile ? '랭킹에 올리기' : '내 프로필 닉네임으로 랭킹에 올리기'}
+                  <button type="button" onClick={() => round && void joinRanking(round, true)} style={primaryButton}>
+                    {t('retryPost')}
                   </button>
                 </div>
               )}
@@ -671,29 +790,34 @@ export default function MinigameTypingTemplate() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <h2 style={{ ...textStyle('16/title/semibold'), color: color.text.primary, margin: 0 }}>이 문장 실시간 랭킹</h2>
-                  <LiveBadge failed={phraseRowsFailed !== null} />
+                  <h2 style={{ ...textStyle('16/title/semibold'), color: color.text.primary, margin: 0 }}>{t('thisRanking')}</h2>
+                  <LiveBadge failed={phraseRowsFailed !== null} t={t} />
                 </div>
                 <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: '8px 0 6px', wordBreak: 'keep-all' }}>
                   “{round?.phrase}”
                 </p>
                 {resultRows === null && phraseRowsFailed === null && (
-                  <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: '8px 0 12px' }}>불러오는 중…</p>
+                  <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: '8px 0 12px' }}>{t('loading')}</p>
                 )}
                 {resultRows === null && phraseRowsFailed !== null && (
                   <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: '8px 0 12px' }}>
-                    랭킹을 불러오지 못했어요.
+                    {t('rankingFailed')}
                   </p>
                 )}
                 {resultRows !== null && resultRows.length === 0 && (
                   <p style={{ ...textStyle('13/body/reg'), color: color.text.tertiary, margin: '8px 0 12px' }}>
-                    이 문장은 아직 기록이 없어요. 첫 기록의 주인공이 되어 보세요!
+                    {t('firstRecord')}
                   </p>
                 )}
                 {resultRows !== null && resultRows.length > 0 && (
                   <ol style={{ listStyle: 'none', margin: '4px 0 0', padding: 0 }}>
                     {resultRows.map((row) => (
-                      <RankRow key={`${row.rank}-${row.nickname}`} row={row} mine={myName !== null && isNicknameMatch(row.nickname, myName)} />
+                      <RankRow
+                        key={`${row.rank}-${row.nickname}`}
+                        row={row}
+                        mine={myName !== null && isNicknameMatch(row.nickname, myName)}
+                        t={t}
+                      />
                     ))}
                   </ol>
                 )}
@@ -702,14 +826,14 @@ export default function MinigameTypingTemplate() {
 
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" onClick={retrySame} style={{ ...secondaryButton, flex: 1 }}>
-                같은 문장 다시
+                {t('sameAgain')}
               </button>
               <button type="button" ref={goRankingRef} onClick={openRanking} style={{ ...primaryButton, flex: 1 }}>
-                도전하기
+                {t('challenge')}
               </button>
             </div>
             <p style={{ ...textStyle('12/caption/semibold'), color: color.text.tertiary, margin: '-8px 0 0', textAlign: 'center' }}>
-              도전하기를 누르면 실시간 랭킹으로 돌아가요
+              {t('challengeHint')}
             </p>
           </>
         )}
@@ -718,7 +842,7 @@ export default function MinigameTypingTemplate() {
   )
 }
 
-function LiveBadge({ failed }: { failed: boolean }) {
+function LiveBadge({ failed, t }: { failed: boolean; t: T }) {
   return (
     <span
       style={{
@@ -736,10 +860,10 @@ function LiveBadge({ failed }: { failed: boolean }) {
           width: 8,
           height: 8,
           borderRadius: '50%',
-          background: failed ? color.text.quaternary : color.text.green,
+          background: failed ? color.text.quaternary : color.picker.star,
         }}
       />
-      {failed ? '연결 안 됨' : '5초마다 갱신'}
+      {failed ? t('disconnected') : t('live')}
     </span>
   )
 }
@@ -748,11 +872,13 @@ function PhraseBox({
   board,
   index,
   myName,
+  t,
   onPick,
 }: {
   board: PhraseBoard
   index: number
   myName: string | null
+  t: T
   onPick: () => void
 }) {
   const mine = myRankIn(board.ranking, myName)
@@ -785,21 +911,22 @@ function PhraseBox({
               marginLeft: 8,
               padding: '2px 8px',
               borderRadius: 8,
-              background: color.surface['form-blue-weak-a'],
-              color: color.text.blue,
+              background: color.picker['button-weak-a'],
+              color: color.picker.button,
               whiteSpace: 'nowrap',
             }}
           >
-            내 {mine}위
+            {t('myRank', { n: mine })}
           </span>
         )}
       </span>
       <span style={{ borderTop: `1px solid ${color.border['default-a']}`, paddingTop: 8, display: 'block' }}>
         {top.length === 0 ? (
-          <span style={{ ...textStyle('12/caption/semibold'), color: color.text.tertiary }}>아직 기록이 없어요</span>
+          <span style={{ ...textStyle('12/caption/semibold'), color: color.text.tertiary }}>{t('noRecords')}</span>
         ) : (
           top.map((row) => {
             const isMe = myName !== null && isNicknameMatch(row.nickname, myName)
+            const medal = medalOf(row.rank)
             return (
               <span
                 key={`${row.rank}-${row.nickname}`}
@@ -807,16 +934,22 @@ function PhraseBox({
                   ...textStyle('12/caption/semibold'),
                   display: 'flex',
                   justifyContent: 'space-between',
+                  alignItems: 'center',
                   gap: 8,
                   padding: '2px 0',
-                  color: isMe ? color.text.blue : color.text.secondary,
+                  color: isMe ? color.picker.button : color.text.secondary,
                 }}
               >
                 <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {row.rank}위 {row.nickname}
-                  {isMe ? ' (나)' : ''}
+                  {medal && (
+                    <span aria-hidden="true" style={{ marginRight: 4 }}>
+                      {medal}
+                    </span>
+                  )}
+                  {t('rankN', { n: row.rank })} {row.nickname}
+                  {isMe ? ` ${t('me')}` : ''}
                 </span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>{row.cpm}타</span>
+                <span style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{t('cpm', { n: row.cpm })}</span>
               </span>
             )
           })
@@ -826,7 +959,8 @@ function PhraseBox({
   )
 }
 
-function RankRow({ row, mine }: { row: RankingRow; mine: boolean }) {
+function RankRow({ row, mine, t }: { row: RankingRow; mine: boolean; t: T }) {
+  const medal = medalOf(row.rank)
   return (
     <li
       style={{
@@ -835,18 +969,19 @@ function RankRow({ row, mine }: { row: RankingRow; mine: boolean }) {
         gap: 12,
         padding: '10px 8px',
         borderRadius: 10,
-        background: mine ? color.surface['form-blue-weak-a'] : undefined,
+        background: mine ? color.picker['button-weak-a'] : undefined,
       }}
     >
       <span
+        aria-label={t('rankN', { n: row.rank })}
         style={{
           ...textStyle('15/title/semibold'),
           width: 28,
           textAlign: 'center',
-          color: row.rank <= 3 ? color.text.blue : color.text.secondary,
+          color: medal ? color.picker.star : color.text.secondary,
         }}
       >
-        {row.rank <= 3 ? ['🥇', '🥈', '🥉'][row.rank - 1] : row.rank}
+        {medal || row.rank}
       </span>
       <span
         style={{
@@ -856,14 +991,14 @@ function RankRow({ row, mine }: { row: RankingRow; mine: boolean }) {
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
-          color: color.text.primary,
+          color: mine ? color.picker.button : color.text.primary,
         }}
       >
         {row.nickname}
-        {mine ? ' (나)' : ''}
+        {mine ? ` ${t('me')}` : ''}
       </span>
       <span style={{ ...textStyle('15/title/semibold'), color: color.text.primary, fontVariantNumeric: 'tabular-nums' }}>
-        {row.cpm}타
+        {t('cpm', { n: row.cpm })}
       </span>
     </li>
   )
@@ -877,10 +1012,11 @@ const buttonBase = {
   cursor: 'pointer',
 } as const
 
+// 주 버튼은 스테이지 컬러(운영자가 스테이지 디자인에서 고른 버튼 색)를 따른다
 const primaryButton = {
   ...buttonBase,
-  background: color.surface['form-blue'],
-  color: color.text['invert-a'],
+  background: color.picker.button,
+  color: color.picker['on-button'],
 } as const
 
 const secondaryButton = {
@@ -913,7 +1049,7 @@ function Stat({ label, value, highlight }: { label: string; value: string; highl
       <div
         style={{
           ...textStyle('24/title/semibold'),
-          color: highlight ? color.text.blue : color.text.primary,
+          color: highlight ? color.picker.button : color.text.primary,
           marginTop: 4,
           fontVariantNumeric: 'tabular-nums',
         }}

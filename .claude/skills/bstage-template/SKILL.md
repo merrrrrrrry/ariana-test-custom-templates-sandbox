@@ -2,7 +2,7 @@
 name: bstage-template
 description: b.stage 서드파티 템플릿을 작성·수정한다. 새 템플릿을 만들거나, createTemplate·슬롯·플랫폼 이벤트·다국어·API 호출을 다루거나, "템플릿 추가/개발", "bstage 위젯 만들어줘" 같은 요청을 받을 때 사용한다.
 ---
-<!-- bstage-ai-toolkit 0.15.1 -->
+<!-- bstage-ai-toolkit 0.20.1 -->
 
 # 역할
 
@@ -35,7 +35,14 @@ createTemplate(MyWidget, { name: 'my-widget' }) // Custom Element 태그명 — 
 
 ## 2. 기능별 훅 (시그니처는 API_REFERENCE.md / .d.ts 확인)
 
-- **플랫폼 네비게이션**: `useNavigation()` — `navigate`/`goBack`/`openExternal`
+- **플랫폼 네비게이션**: `useNavigation()` — `navigate`/`goBack`/`openExternal`(새 탭)/`navigateExternal`(같은 탭 외부 https 이동, 확인 창 없이 바로 — 팬이 누른 직후에만 동작하므로 클릭 처리기 안에서 부른다). 외부 이동에 `window.open`·`location.assign`을 직접 쓰지 않는다 — 격리 페이지(sandbox iframe)에서는 `window.open`이 동작하지 않고 `location.assign`은 격리 호환 검사에 걸린다
+- **플랫폼 화면으로 가는 링크**: 글쓰기·콘텐츠 상세·멤버십 같은 플랫폼 화면 경로는 추측하지 않는다.
+  - 경로와 경로 변수(id)를 어느 값에서 채우는지는 스테이지의 `https://{스테이지 도메인}/llms.txt`에 있다. 스테이지 도메인은 사용자에게 확인하고, 링크를 넣기 전에 읽는다.
+  - 이동은 `navigate('/community')`처럼 `useNavigation()`으로 한다. 플랫폼 경로에 `<a href>`를 쓰지 않는다 — 격리 페이지에서는 프레임 자체가 그 주소로 넘어가 템플릿이 해제된다.
+  - 경로표의 id 출처는 liquid 데이터 키 이름이다. SDK에서는 같은 값을 API 응답의 같은 이름 필드에서 읽는다(라운지 `handle`, 콘텐츠 `type`·`typeId`, 상품 `productId` 등). 콘텐츠 상세는 `type`으로 경로를 고르고 `typeId`로 채운다.
+  - 응답에 없는 id(게시판 id 등)는 추측하지 않는다. 경로표의 대체 경로로 걸고, 경로표를 읽을 수 없거나 필요한 경로가 없으면 사용자에게 확인한다.
+- **페이지 경로·쿼리**:`usePageLocation()`(core `getPageLocation`·`onPageLocationChange`) — `window.location`을 직접 읽지 않는다(격리 페이지에서는 플랫폼 주소가 아니다). 쿼리를 바꿀 때는 `navigate('/x?id=1')`
+- **상태 저장**: 격리 페이지에서는 `localStorage`·쿠키를 쓸 수 없다. 토큰·개인정보는 어떤 저장소에도 두지 않는다
 - **플랫폼 이벤트**: `useBstageContext()`의 `bridge`로 `emit`(템플릿→플랫폼), 구독은 `usePlatformEvent()`(플랫폼→템플릿)
 - **API 호출**: `shared/client.ts`의 `client` 인스턴스를 import해 직접 호출한다(`client.get<T>(...)`).
   - `BstageClient`는 인증 fetch·게이트웨이 base URL을 스스로 해석하므로 별도 배선이 필요 없다.
@@ -74,6 +81,7 @@ import { color, shadow, cssVar, textStyle } from '@bstage-sdk/design/user'
 - **인터랙션**: hover/press는 overlay 토큰을 위에 얹는다 — `color.overlay['hover-a']`, `color.overlay['press-a']`
 - **간격·라운드**: 전용 토큰 없음 — 일관된 스케일(4의 배수)·일관된 radius를 쓰고 임의값을 남발하지 않는다
 - **테마**: 색 토큰은 라이트/다크 자동 대응 — 플랫폼 테마를 따라 값이 바뀐다.
+- **스테이지 컬러**: 스테이지 운영자가 고른 버튼·스타 컬러는 `color.picker.button` / `color.picker['on-button']`(버튼 위 글자) / `color.picker['button-weak-a']`(버튼 약한 배경) / `color.picker.star`. 스테이지 브랜드 톤이 필요한 버튼·강조에 쓴다(값을 상수로 박지 않는다). `--button-color`·`--button-text-color`·`--button-weak-a-color`·`--star-color`는 플랫폼 예약 이름이라 템플릿 CSS에서 정의하지 않는다
 - **정확한 토큰 목록(SSOT)**: `node_modules/@bstage-sdk/design/dist/user/index.d.ts`. 사용 가이드는 SDK 문서 `DESIGN_TOKENS.md`(`bstage docs`). 기억에 의존해 토큰명을 추측하지 않는다
 
 ## 4. 로컬 실행 / 빌드
