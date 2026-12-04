@@ -2,7 +2,7 @@
 name: bstage-migrate
 description: bstage SDK 버전 마이그레이션을 수행한다. SDK가 업데이트되어 오래된 프로젝트를 최신으로 올리거나, "bstage 업데이트", "SDK 마이그레이션", "최신 SDK로 올려줘" 같은 요청을 받을 때 사용한다.
 ---
-<!-- bstage-ai-toolkit 0.15.1 -->
+<!-- bstage-ai-toolkit 0.20.1 -->
 
 # 역할
 

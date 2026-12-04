@@ -1,4 +1,4 @@
-<!-- BSTAGE:MANAGED:START v=18 — SDK가 관리하는 영역입니다. `bstage ai install` / `bstage ai update`가 재생성하므로 직접 편집하지 마세요(갱신 시 덮어쓰입니다). 프로젝트 고유 규칙은 아래 자유 영역에 적으세요. -->
+<!-- BSTAGE:MANAGED:START v=20 — SDK가 관리하는 영역입니다. `bstage ai install` / `bstage ai update`가 재생성하므로 직접 편집하지 마세요(갱신 시 덮어쓰입니다). 프로젝트 고유 규칙은 아래 자유 영역에 적으세요. -->
 # AGENTS.md
 
 ## 프로젝트 개요
@@ -100,6 +100,7 @@ UI의 색·타이포·그림자는 **반드시 `@bstage-sdk/design/user`의 토�
 - **인터랙션**(hover/press): overlay 토큰 — `color.overlay['hover-a']` / `color.overlay['press-a']`
 - **간격·라운드**: 전용 토큰 없음 — 일관된 스케일(4의 배수 권장)·일관된 radius. 임의값 남발 금지
 - **테마**: 색 토큰은 라이트/다크 자동 대응 — 플랫폼 테마를 따라 값이 바뀐다.
+- **스테이지 컬러**: 스테이지 운영자가 고른 버튼·스타 컬러는 `color.picker.button` / `color.picker['on-button']`(버튼 위 글자) / `color.picker['button-weak-a']`(버튼 약한 배경) / `color.picker.star`. 스테이지 브랜드 톤이 필요한 버튼·강조에 쓴다(값을 상수로 박지 않는다). `--button-color`·`--button-text-color`·`--button-weak-a-color`·`--star-color`는 플랫폼 예약 이름이라 템플릿 CSS에서 정의하지 않는다
 - 값은 플랫폼이 런타임에 `:root`로 주입하고 로컬은 `bstage dev`가 fallback 주입 → 개발 중에도 실제 톤으로 보인다. 정확한 토큰 키는 `node_modules/@bstage-sdk/design/dist/user/index.d.ts` 참조
 
 자세한 사용법은 SDK 문서 `DESIGN_TOKENS.md`(`bstage docs`)와 `bstage-template` 스킬 참고.
@@ -136,6 +137,7 @@ VITE_BSTAGE_PHASE=dev   # dev | qa | real | sandbox
 
 - 콘솔은 **원격 저장소 기본 브랜치에 push된 커밋**을 빌드한다. 로컬 빌드 결과물을 올리는 것이 아니므로, 커밋·push하지 않은 변경은 빌드에 들어가지 않는다.
 - 새 빌드로 업데이트하려면 `bstage deploy` — 빌드 트리거 → 완료 대기 → 이 레포의 페이지·위젯을 새 빌드로 업데이트까지 한 번에 한다.
+- 내장 저장소(콘솔에 코드를 두는 레포) 프로젝트는 git 대신 `bstage push`·`bstage pull`로 코드를 주고받고, `bstage deploy --push`로 올린 뒤 바로 업데이트한다.
 - `bstage list`에 페이지가 0건이면 `bstage placement create --template <템플릿 이름>`으로 페이지를 먼저 만든다(성공한 빌드가 없으면 빌드부터 한다). 레포 연결·위젯(슬롯) 만들기·페이지·위젯 삭제는 **콘솔 화면에서만** 가능하다.
 - 롤백(`bstage rollback`)·게시 끄기(`bstage publish off`)·실패 대응·CI 사용은 `bstage-deploy` 스킬을 따른다.
 

@@ -142,6 +142,36 @@ export interface PhraseBoard extends PhraseInfo {
   ranking: RankingRow[]
 }
 
+/**
+ * 프로필(로그인 회원의 닉네임)을 언제 읽을지 — 관리 페이지에서 정하고 서버가 overview의 settings로 전해 준다.
+ * 'enter' = 들어오자마자(내 순위가 바로 보이지만 로그인 안 한 방문자에게는 사이트가 로그인 팝업을 띄운다),
+ * 'finish' = 문장을 다 친 뒤(들어올 때 팝업 없음). 어느 쪽이든 다 치면 기록은 자동으로 올라간다.
+ */
+export type ProfileTiming = 'enter' | 'finish'
+export const DEFAULT_PROFILE_TIMING: ProfileTiming = 'enter'
+
+/** overview 응답의 settings.profileTiming. 없거나 모르는 값이면 기본값(옛 서버도 기본값으로 동작한다). */
+export function parseProfileTiming(value: unknown): ProfileTiming {
+  const settings = isObject(value) && isObject(value.settings) ? value.settings : null
+  return settings?.profileTiming === 'finish' ? 'finish' : DEFAULT_PROFILE_TIMING
+}
+
+export interface TypingOverview {
+  boards: PhraseBoard[]
+  profileTiming: ProfileTiming
+}
+
+/** 1~3위 옆에 붙이는 메달 이모티콘(4위부터는 빈 글자) */
+export function medalOf(rank: number): string {
+  return rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : ''
+}
+
+/** 화면 문구 언어: 한국어 외의 언어는 영어로 보여 준다 */
+export type UiLang = 'ko' | 'en'
+export function uiLangOf(locale: string | null | undefined): UiLang {
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('ko') ? 'ko' : 'en'
+}
+
 export function parseOverview(value: unknown): PhraseBoard[] | null {
   if (!isObject(value) || !Array.isArray(value.phrases)) return null
   const boards: PhraseBoard[] = []
@@ -154,41 +184,88 @@ export function parseOverview(value: unknown): PhraseBoard[] | null {
   return boards
 }
 
-/** 서버 오류를 팬에게 보여 줄 말로 바꾼다. 서버 코드 문자열은 화면에 그대로 내보내지 않는다. */
-export function describeError(error: unknown): string {
-  if (!(error instanceof TypingHttpError)) return '랭킹 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.'
+type ErrorKind =
+  | 'network'
+  | 'invalid_nickname'
+  | 'member_required'
+  | 'too_many_requests'
+  | 'too_fast'
+  | 'round_expired'
+  | 'text_mismatch'
+  | 'phrase_not_found'
+  | 'already_claimed'
+  | 'round_over'
+  | 'other'
+
+const ERROR_TEXT: Record<UiLang, Record<ErrorKind, string>> = {
+  ko: {
+    network: '랭킹 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+    invalid_nickname: '프로필 닉네임을 랭킹에 쓸 수 없어요(길이나 문자 때문이에요). 프로필 닉네임을 바꾼 뒤 다시 시도해 주세요.',
+    member_required: '프로필 정보를 확인하지 못해 랭킹에 올리지 못했어요. 다시 시도해 주세요.',
+    too_many_requests: '너무 빨리 다시 올렸어요. 잠깐 뒤에 다시 눌러 주세요.',
+    too_fast: '사람이 칠 수 없는 속도라 기록에 올리지 않았어요.',
+    round_expired: '시간이 너무 오래 걸려 이번 판은 기록에 올리지 못했어요.',
+    text_mismatch: '입력한 글자가 문장과 달라 기록에 올리지 못했어요.',
+    phrase_not_found: '없어진 문장이에요. 다른 문장을 골라 주세요.',
+    already_claimed: '이미 랭킹에 올린 기록이에요.',
+    round_over: '이미 끝난 판이에요. 다음 문장으로 다시 도전해 주세요.',
+    other: '기록을 올리지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+  },
+  en: {
+    network: "Couldn't reach the ranking server. Please try again in a moment.",
+    invalid_nickname: "Your profile nickname can't be used in the ranking (length or characters). Change it and try again.",
+    member_required: "Couldn't check your profile, so the record wasn't posted. Please try again.",
+    too_many_requests: 'Posted too quickly. Please try again in a moment.',
+    too_fast: "That speed isn't humanly possible, so it wasn't recorded.",
+    round_expired: 'This round took too long and could not be recorded.',
+    text_mismatch: "What you typed didn't match the line, so it wasn't recorded.",
+    phrase_not_found: 'This line is no longer available. Please pick another one.',
+    already_claimed: 'This record is already in the ranking.',
+    round_over: 'This round is already over. Try the next line.',
+    other: "Couldn't post the record. Please try again in a moment.",
+  },
+}
+
+function errorKindOf(error: unknown): ErrorKind {
+  if (!(error instanceof TypingHttpError)) return 'network'
   switch (error.code) {
     case 'invalid_nickname':
-      return '프로필 닉네임을 랭킹에 쓸 수 없어요(길이나 문자 때문이에요). 프로필 닉네임을 바꾼 뒤 다시 시도해 주세요.'
     case 'member_required':
-      return '프로필 정보를 확인하지 못해 랭킹에 올리지 못했어요. 다시 시도해 주세요.'
     case 'too_many_requests':
-      return '너무 빨리 다시 올렸어요. 잠깐 뒤에 다시 눌러 주세요.'
     case 'too_fast':
-      return '사람이 칠 수 없는 속도라 기록에 올리지 않았어요.'
     case 'round_expired':
-      return '시간이 너무 오래 걸려 이번 판은 기록에 올리지 못했어요.'
     case 'text_mismatch':
-      return '입력한 글자가 문장과 달라 기록에 올리지 못했어요.'
     case 'phrase_not_found':
-      return '없어진 문장이에요. 다른 문장을 골라 주세요.'
     case 'already_claimed':
-      return '이미 랭킹에 올린 기록이에요.'
+      return error.code
     case 'not_finished':
     case 'round_finished':
     case 'round_not_found':
-      return '이미 끝난 판이에요. 다음 문장으로 다시 도전해 주세요.'
+      return 'round_over'
     default:
-      return '기록을 올리지 못했어요. 잠시 뒤 다시 시도해 주세요.'
+      return 'other'
   }
+}
+
+/** 서버 오류를 팬에게 보여 줄 말로 바꾼다. 서버 코드 문자열은 화면에 그대로 내보내지 않는다. */
+export function describeError(error: unknown, lang: UiLang = 'ko'): string {
+  return ERROR_TEXT[lang][errorKindOf(error)]
 }
 
 /**
  * 랭킹에 올린 결과를 팬에게 보여 줄 말. 서버는 사람·문장마다 최고 기록 하나만 남기므로,
  * 이번 기록이 더 높을 때만 순위가 바뀌고 아니면 기존 최고 기록이 그대로 유지된다.
  */
-export function describeOutcome(result: TypingResult): { headline: string; detail: string } {
+export function describeOutcome(result: TypingResult, lang: UiLang = 'ko'): { headline: string; detail: string } {
   const seconds = (result.ms / 1000).toFixed(1)
+  if (lang === 'en') {
+    return result.isBest
+      ? { headline: '🎉 Your best on this line!', detail: `${result.cpm} CPM in ${seconds}s · #${result.rank} on this line` }
+      : {
+          headline: 'Done! 👏',
+          detail: `This time ${result.cpm} CPM · your best ${result.bestCpm} CPM stays · #${result.rank} on this line`,
+        }
+  }
   if (result.isBest) {
     return {
       headline: '🎉 이 문장 내 최고 기록이에요!',
@@ -229,8 +306,8 @@ export interface TypingApi {
   claim(roundId: string, who: Contender): Promise<TypingResult>
   /** 그 문장의 상위 순위(같은 문장끼리만 비교한다) */
   ranking(phraseId: string, limit?: number): Promise<RankingRow[]>
-  /** 모든 문장의 상위 순위를 한 번에(실시간 랭킹 시작 화면) */
-  overview(limit?: number): Promise<PhraseBoard[]>
+  /** 모든 문장의 상위 순위를 한 번에(실시간 랭킹 시작 화면) + 관리에서 정한 화면 설정 */
+  overview(limit?: number): Promise<TypingOverview>
 }
 
 export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetchFn: FetchLike }): TypingApi {
@@ -294,9 +371,10 @@ export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetc
     },
     async overview(limit = 10) {
       const n = Math.min(Math.max(Math.trunc(limit), 1), 50)
-      const boards = parseOverview(await call(`/api/typing/overview?limit=${n}`, { method: 'GET' }))
+      const body = await call(`/api/typing/overview?limit=${n}`, { method: 'GET' })
+      const boards = parseOverview(body)
       if (!boards) throw new Error('unexpected typing response')
-      return boards
+      return { boards, profileTiming: parseProfileTiming(body) }
     },
   }
 }

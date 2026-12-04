@@ -6,13 +6,16 @@ import {
   describeOutcome,
   isNicknameMatch,
   isRetryable,
+  medalOf,
   myRankIn,
   parseOverview,
   parsePhrases,
+  parseProfileTiming,
   parseRanking,
   parseResult,
   parseRound,
   parseStop,
+  uiLangOf,
 } from '../src/shared/typingApi.ts'
 
 const ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -86,6 +89,26 @@ assert.equal(myRankIn([{ rank: 1, nickname: '번개손' }], '메리'), 0)
 assert.equal(myRankIn([{ rank: 1, nickname: '번개손' }], null), 0)
 assert.equal(myRankIn([], '메리'), 0)
 
+// 1~3위 메달, 그 밖은 없음
+assert.equal(medalOf(1), '🥇')
+assert.equal(medalOf(2), '🥈')
+assert.equal(medalOf(3), '🥉')
+assert.equal(medalOf(4), '')
+assert.equal(medalOf(0), '')
+
+// 내 순위를 읽는 시점(관리 설정): 'finish'만 그대로, 나머지는 기본값 'enter'
+assert.equal(parseProfileTiming({ phrases: [], settings: { profileTiming: 'finish' } }), 'finish')
+assert.equal(parseProfileTiming({ phrases: [], settings: { profileTiming: 'enter' } }), 'enter')
+assert.equal(parseProfileTiming({ phrases: [], settings: { profileTiming: 'later' } }), 'enter')
+assert.equal(parseProfileTiming({ phrases: [] }), 'enter') // 옛 서버는 settings가 없다
+assert.equal(parseProfileTiming(null), 'enter')
+
+// 화면 문구 언어: 한국어만 한국어, 나머지는 영어
+assert.equal(uiLangOf('ko'), 'ko')
+assert.equal(uiLangOf('en'), 'en')
+assert.equal(uiLangOf('ja'), 'en')
+assert.equal(uiLangOf('zh-TW'), 'en')
+
 // 올린 결과 문구: 더 높은 기록이면 갱신, 아니면 기존 최고 기록이 유지된다고 알려 준다
 const better = describeOutcome({ phraseId: P0, cpm: 320, ms: 7500, isBest: true, bestCpm: 320, rank: 2 })
 assert.ok(better.headline.includes('최고'))
@@ -94,6 +117,11 @@ const worse = describeOutcome({ phraseId: P0, cpm: 280, ms: 8600, isBest: false,
 assert.ok(!worse.headline.includes('최고'))
 assert.ok(worse.detail.includes('280타') && worse.detail.includes('최고 320타') && worse.detail.includes('유지'))
 assert.ok(worse.detail.includes('2위'))
+const betterEn = describeOutcome({ phraseId: P0, cpm: 320, ms: 7500, isBest: true, bestCpm: 320, rank: 2 }, 'en')
+assert.ok(betterEn.detail.includes('320') && betterEn.detail.includes('#2'))
+assert.ok(!/[가-힣]/.test(betterEn.headline + betterEn.detail)) // 영어 문구에 한글이 섞이지 않는다
+assert.ok(!/[가-힣]/.test(describeError(new TypingHttpError(422, 'too_fast'), 'en')))
+assert.ok(!/[가-힣]/.test(describeError(new Error('network'), 'en')))
 
 // 오류 문구: 서버 코드 문자열을 그대로 내보내지 않고, 다시 시도해도 되는 오류만 재시도로 본다
 assert.ok(!describeError(new TypingHttpError(400, 'invalid_nickname')).includes('invalid_nickname'))
@@ -142,7 +170,10 @@ await api.begin(ID)
 assert.deepEqual(await api.finish(ID, '안녕하세요'), stopped)
 assert.deepEqual(await api.claim(ID, { nickname: '메리', memberId: 'member-1' }), result)
 assert.deepEqual(await api.ranking(P0, 999), [])
-assert.deepEqual(await api.overview(0), [{ phraseId: P0, phrase: '안녕하세요', ranking: [] }])
+assert.deepEqual(await api.overview(0), {
+  boards: [{ phraseId: P0, phrase: '안녕하세요', ranking: [] }],
+  profileTiming: 'enter', // 서버가 설정을 안 보내면 기본값
+})
 assert.equal(calls[0].url, 'https://example.test/api/typing/phrases')
 assert.equal(calls[1].url, 'https://example.test/api/typing/rounds')
 assert.equal(calls[1].init.body, undefined) // 문장을 고르지 않으면 본문 없음(서버가 무작위로 낸다)
