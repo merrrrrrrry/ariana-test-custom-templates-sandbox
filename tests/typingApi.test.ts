@@ -155,6 +155,7 @@ const api = createTypingApi({
   spaceId: 'ariana-test',
   fetchFn: fakeFetch((url) => {
     if (url.includes('/api/typing/overview')) return json(200, { phrases: [board(P0, '안녕하세요', [])] })
+    if (url.endsWith('/api/typing/boards')) return json(200, { phrases: [board(P0, '안녕하세요', []), board(P1, '반가워요', [])] })
     if (url.endsWith('/api/typing/phrases')) return json(200, { phrases: [{ phraseId: P0, phrase: '안녕하세요' }] })
     if (url.endsWith('/api/typing/rounds')) return json(200, { roundId: ID, phraseId: P0, phrase: '안녕하세요' })
     if (url.endsWith('/begin')) return json(200, { ok: true })
@@ -193,6 +194,21 @@ for (const c of calls) {
 // 화면이 시간·타수를 보내지 않는다: finish 본문에는 text뿐, claim 본문에는 nickname·memberId뿐
 assert.deepEqual(Object.keys(JSON.parse(String(calls[4].init.body))), ['text'])
 assert.deepEqual(Object.keys(JSON.parse(String(calls[5].init.body))).sort(), ['memberId', 'nickname'])
+
+// 운영자 설정(b.stage 저장소)의 문장: 글자로 판을 열고, 문장 목록으로 순위를 받는다
+const before = calls.length
+assert.deepEqual(await api.createRoundFor('안녕하세요'), { roundId: ID, phraseId: P0, phrase: '안녕하세요' })
+assert.deepEqual(JSON.parse(String(calls[before].init.body)), { phrase: '안녕하세요' })
+assert.deepEqual(await api.boards(['안녕하세요', '반가워요'], 99), [
+  { phraseId: P0, phrase: '안녕하세요', ranking: [] },
+  { phraseId: P1, phrase: '반가워요', ranking: [] },
+])
+assert.equal(calls[before + 1].url, 'https://example.test/api/typing/boards')
+assert.deepEqual(JSON.parse(String(calls[before + 1].init.body)), { phrases: ['안녕하세요', '반가워요'], limit: 50 })
+await assert.rejects(() => api.boards(['안녕하세요'])) // 보낸 수와 받은 수가 다르면 쓰지 않는다
+await assert.rejects(() => api.boards([]))
+await assert.rejects(() => api.createRoundFor(''))
+await assert.rejects(() => api.createRoundFor('가'.repeat(201)))
 
 // 모양이 이상한 문장 id는 서버로 보내지 않는다
 await assert.rejects(() => api.createRound("x'; DROP TABLE t;--"))

@@ -299,6 +299,8 @@ export interface TypingApi {
   phrases(): Promise<PhraseInfo[]>
   /** phraseId를 주면 그 문장으로, 없으면 서버가 무작위 문장으로 한 판을 시작한다 */
   createRound(phraseId?: string): Promise<TypingRound>
+  /** 문장 글자로 한 판을 시작한다(관리 설정을 b.stage 저장소에서 읽는 경우). 시간은 서버가 잰다. */
+  createRoundFor(phrase: string): Promise<TypingRound>
   begin(roundId: string): Promise<void>
   /** 다 쳤다고 알린다: 서버가 이 순간 시계를 멈추고 시간·타수를 정한다. 이름은 아직 필요 없다. */
   finish(roundId: string, text: string): Promise<TypingStop>
@@ -308,7 +310,13 @@ export interface TypingApi {
   ranking(phraseId: string, limit?: number): Promise<RankingRow[]>
   /** 모든 문장의 상위 순위를 한 번에(실시간 랭킹 시작 화면) + 관리에서 정한 화면 설정 */
   overview(limit?: number): Promise<TypingOverview>
+  /** 주어진 문장들(관리 설정의 노출 문장)의 상위 순위를 한 번에. 순서는 보낸 순서 그대로. */
+  boards(phrases: readonly string[], limit?: number): Promise<PhraseBoard[]>
 }
+
+/** 서버로 보내기 전에 문장 글자의 크기만 거른다(정리·검사는 서버가 같은 규칙으로 한다) */
+const MAX_SEND_PHRASE = 200
+const MAX_SEND_PHRASES = 30
 
 export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetchFn: FetchLike }): TypingApi {
   const base = normalizeServerUrl(opts.serverUrl)
@@ -347,6 +355,12 @@ export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetc
       if (!round) throw new Error('unexpected typing response')
       return round
     },
+    async createRoundFor(phrase) {
+      if (typeof phrase !== 'string' || phrase.length === 0 || phrase.length > MAX_SEND_PHRASE) throw new Error('invalid phrase')
+      const round = parseRound(await post('/api/typing/rounds', { phrase }))
+      if (!round) throw new Error('unexpected typing response')
+      return round
+    },
     async begin(roundId) {
       await post(`/api/typing/rounds/${encodeURIComponent(roundId)}/begin`)
     },
@@ -375,6 +389,17 @@ export function createTypingApi(opts: { serverUrl: string; spaceId: string; fetc
       const boards = parseOverview(body)
       if (!boards) throw new Error('unexpected typing response')
       return { boards, profileTiming: parseProfileTiming(body) }
+    },
+    async boards(phrases, limit = 10) {
+      const list = phrases.filter((p) => typeof p === 'string' && p.length > 0 && p.length <= MAX_SEND_PHRASE)
+      if (list.length === 0 || list.length !== phrases.length || list.length > MAX_SEND_PHRASES) {
+        throw new Error('invalid phrases')
+      }
+      const n = Math.min(Math.max(Math.trunc(limit), 1), 50)
+      const boards = parseOverview(await post('/api/typing/boards', { phrases: list, limit: n }))
+      // 보낸 문장 수와 다르면(서버가 다른 목록을 돌려주면) 쓰지 않는다
+      if (!boards || boards.length !== list.length) throw new Error('unexpected typing response')
+      return boards
     },
   }
 }
