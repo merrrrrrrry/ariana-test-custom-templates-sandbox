@@ -65,7 +65,8 @@ const clockNow = () => performance.now()
 const REFRESH_MS = 5000 // 실시간 랭킹 갱신 간격
 
 const KO = {
-  title: '가사 빨리 치기 ⌨️ 실시간 랭킹',
+  title: '{{name}} ⌨️ 실시간 랭킹',
+  defaultName: '가사 빨리 치기',
   pickHint: '도전할 문장을 눌러 주세요.',
   nameLabel: '랭킹 이름:',
   profileSuffix: '(b.stage 프로필)',
@@ -111,7 +112,8 @@ const KO = {
 }
 
 const EN: typeof KO = {
-  title: 'Lyrics Speed Typing ⌨️ Live Ranking',
+  title: '{{name}} ⌨️ Live Ranking',
+  defaultName: 'Lyrics Speed Typing',
   pickHint: 'Tap a line to take the challenge.',
   nameLabel: 'Ranking name:',
   profileSuffix: '(b.stage profile)',
@@ -572,6 +574,8 @@ function TypingGame() {
         justifyContent: 'center',
         padding: '32px 16px',
         background: color.bg.base,
+        // 띄어쓰기 없이 긴 문장(최대 100자)·이름도 상자 안에서 줄을 바꾼다(keep-all이라도 넘칠 때는 끊는다)
+        overflowWrap: 'anywhere',
       }}
     >
       <style>{STYLES}</style>
@@ -588,7 +592,9 @@ function TypingGame() {
         {screen === 'ranking' && (
           <>
             <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0 }}>{t('title')}</h1>
+              <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0, wordBreak: 'keep-all' }}>
+                {t('title', { name: settings?.title ?? t('defaultName') })}
+              </h1>
               <LiveBadge failed={boardsFailed} t={t} />
             </header>
             <p style={{ ...textStyle('13/body/reg'), color: color.text.secondary, margin: '-8px 0 0', wordBreak: 'keep-all' }}>

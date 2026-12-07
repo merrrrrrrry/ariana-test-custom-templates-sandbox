@@ -6,6 +6,7 @@ import {
   adjustRank,
   applyHidden,
   cleanPhrase,
+  cleanTitle,
   isHiddenName,
   parseTypingSettings,
   unwrapStoredData,
@@ -18,8 +19,8 @@ const B = '0f0e0d0c'
 // 문장 정리: 랭킹 서버 parsePhraseText와 같은 규칙
 assert.equal(cleanPhrase('  오늘도   무대 위에서  '), '오늘도 무대 위에서')
 assert.equal(cleanPhrase('가'), null) // 2자 미만
-assert.equal(cleanPhrase('가'.repeat(61)), null)
-assert.equal(cleanPhrase('가'.repeat(60)), '가'.repeat(60))
+assert.equal(cleanPhrase('가'.repeat(101)), null)
+assert.equal(cleanPhrase('가'.repeat(100)), '가'.repeat(100))
 assert.equal(cleanPhrase('보이지​않는 글자'), null)
 assert.equal(cleanPhrase(42), null)
 
@@ -37,6 +38,7 @@ const parsed = parseTypingSettings({
   updatedAt: '2026-12-04T05:00:00.000Z',
 })
 assert.deepEqual(parsed, {
+  title: null, // 게임 이름이 없으면 기본 이름
   phrases: ['첫 문장', '둘째 문장', '셋째 문장'], // 중복·잘못된 문장은 버린다
   visibleCount: 2,
   profileTiming: 'finish',
@@ -56,6 +58,18 @@ const many = Array.from({ length: MAX_PHRASES + 5 }, (_, i) => `문장 ${i}번`)
 assert.equal(parseTypingSettings({ phrases: many })!.phrases.length, MAX_PHRASES)
 const lots = Array.from({ length: MAX_HIDDEN + 10 }, (_, i) => ({ p: A, n: `이름${i}` }))
 assert.equal(parseTypingSettings({ phrases: ['하나 문장'], hidden: lots })!.hidden.length, MAX_HIDDEN)
+
+// 게임 이름: 공백 정리, 1~30자, 비면 기본 이름(null), 맞지 않으면 undefined(어드민 오류) — 읽을 때는 기본 이름으로
+assert.equal(cleanTitle('  아리아나   가사 챌린지 '), '아리아나 가사 챌린지')
+assert.equal(cleanTitle(''), null)
+assert.equal(cleanTitle('   '), null)
+assert.equal(cleanTitle(undefined), null)
+assert.equal(cleanTitle('가'.repeat(30)), '가'.repeat(30))
+assert.equal(cleanTitle('가'.repeat(31)), undefined)
+assert.equal(cleanTitle('보이지​않음'), undefined)
+assert.equal(cleanTitle(7), undefined)
+assert.equal(parseTypingSettings({ phrases: ['하나 문장'], title: ' 메리의 타자 대결 ' })!.title, '메리의 타자 대결')
+assert.equal(parseTypingSettings({ phrases: ['하나 문장'], title: '가'.repeat(31) })!.title, null)
 
 // custom-template-data 응답은 { data } 로 감싸져 온다
 assert.deepEqual(unwrapStoredData({ data: { phrases: [] } }), { phrases: [] })
