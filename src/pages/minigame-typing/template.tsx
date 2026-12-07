@@ -65,8 +65,7 @@ const clockNow = () => performance.now()
 const REFRESH_MS = 5000 // 실시간 랭킹 갱신 간격
 
 const KO = {
-  title: '{{name}} ⌨️ 실시간 랭킹',
-  defaultName: '가사 빨리 치기',
+  title: '가사 빨리 치기 ⌨️ 실시간 랭킹',
   pickHint: '도전할 문장을 눌러 주세요.',
   nameLabel: '랭킹 이름:',
   profileSuffix: '(b.stage 프로필)',
@@ -112,8 +111,7 @@ const KO = {
 }
 
 const EN: typeof KO = {
-  title: '{{name}} ⌨️ Live Ranking',
-  defaultName: 'Lyrics Speed Typing',
+  title: 'Lyrics Speed Typing ⌨️ Live Ranking',
   pickHint: 'Tap a line to take the challenge.',
   nameLabel: 'Ranking name:',
   profileSuffix: '(b.stage profile)',
@@ -586,14 +584,16 @@ function TypingGame() {
           display: 'flex',
           flexDirection: 'column',
           gap: 20,
-          margin: 'auto 0',
+          // 위에서부터 붙인다(세로 가운데 정렬은 사이트 안에서 위쪽이 크게 비어 보였다)
+          alignSelf: 'flex-start',
         }}
       >
         {screen === 'ranking' && (
           <>
             <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <h1 style={{ ...textStyle('24/title/semibold'), color: color.text.primary, margin: 0, wordBreak: 'keep-all' }}>
-                {t('title', { name: settings?.title ?? t('defaultName') })}
+                {/* 운영자가 정한 게임 이름은 그대로 보여 준다(뒤에 아무것도 붙이지 않는다). 없으면 언어별 기본 제목 */}
+                {settings?.title ?? t('title')}
               </h1>
               <LiveBadge failed={boardsFailed} t={t} />
             </header>
