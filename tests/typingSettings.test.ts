@@ -19,8 +19,8 @@ const B = '0f0e0d0c'
 // 문장 정리: 랭킹 서버 parsePhraseText와 같은 규칙
 assert.equal(cleanPhrase('  오늘도   무대 위에서  '), '오늘도 무대 위에서')
 assert.equal(cleanPhrase('가'), null) // 2자 미만
-assert.equal(cleanPhrase('가'.repeat(61)), null)
-assert.equal(cleanPhrase('가'.repeat(60)), '가'.repeat(60))
+assert.equal(cleanPhrase('가'.repeat(101)), null)
+assert.equal(cleanPhrase('가'.repeat(100)), '가'.repeat(100))
 assert.equal(cleanPhrase('보이지​않는 글자'), null)
 assert.equal(cleanPhrase(42), null)
 
