@@ -574,6 +574,8 @@ function TypingGame() {
         justifyContent: 'center',
         padding: '32px 16px',
         background: color.bg.base,
+        // 띄어쓰기 없이 긴 문장(최대 100자)·이름도 상자 안에서 줄을 바꾼다(keep-all이라도 넘칠 때는 끊는다)
+        overflowWrap: 'anywhere',
       }}
     >
       <style>{STYLES}</style>
